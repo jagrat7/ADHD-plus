@@ -37,6 +37,12 @@ const run = (status: string, completedAt: string | null) =>
   ({ status, completedAt, requestedAt: VISITED }) as EnvironmentThreadShell["latestRun"];
 const finished = (id: string, fields: Partial<EnvironmentThreadShell> = {}) =>
   shell(id, { latestRun: run("completed", FINISHED), ...fields });
+const failed = (id: string, fields: Partial<EnvironmentThreadShell> = {}) =>
+  shell(id, {
+    latestRun: run("failed", FINISHED),
+    runtime: { status: "failed" } as EnvironmentThreadShell["runtime"],
+    ...fields,
+  });
 const asking = (id: string, fields: Partial<EnvironmentThreadShell> = {}) =>
   shell(id, { hasPendingApprovals: true, ...fields });
 
@@ -54,7 +60,7 @@ const derive = (input: Partial<Parameters<typeof deriveNeedsYou<EnvironmentThrea
 };
 
 describe("deriveNeedsYou", () => {
-  it("lists requests from everywhere, but finished threads only from the current filter", () => {
+  it("lists questions and failed threads, but not successful completions", () => {
     const { ids } = derive({
       listed: [
         shell("idle"),
@@ -62,17 +68,18 @@ describe("deriveNeedsYou", () => {
         finished("read", { lastVisitedAt: NOW }),
         asking("approval"),
         shell("subagent", { pendingSubagentRequest: "user_input" }),
+        failed("failed"),
       ],
-      outside: [finished("done-elsewhere"), asking("asks-elsewhere")],
+      outside: [finished("done-elsewhere"), asking("asks-elsewhere"), failed("failed-elsewhere")],
     });
     expect(new Set(ids.slice(0, 3))).toEqual(new Set(["approval", "subagent", "asks-elsewhere"]));
-    expect(ids.slice(3)).toEqual(["done"]);
+    expect(new Set(ids.slice(3))).toEqual(new Set(["failed", "failed-elsewhere"]));
   });
 
-  it("keeps an opened finished thread until the user leaves it, then drops it", () => {
-    const opened = derive({ listed: [finished("a")], openThreadKey: "local:a" });
+  it("keeps an opened failed thread until the user leaves it, then drops it", () => {
+    const opened = derive({ listed: [failed("a")], openThreadKey: "local:a" });
     expect(opened.ids).toEqual(["a"]);
-    const read = finished("a", { lastVisitedAt: NOW });
+    const read = failed("a", { lastVisitedAt: NOW });
     const visited = derive({ listed: [read], openThreadKey: "local:a", hold: opened.hold });
     expect(visited.ids).toEqual(["a"]);
     // A steady hold keeps the sidebar from rendering again.
@@ -96,10 +103,10 @@ describe("deriveNeedsYou", () => {
     expect(done.ids).toEqual([]);
     const asks = derive({ listed: [asking("a")], openThreadKey: "local:a", hold: done.hold });
     expect(asks.ids).toEqual(["a"]);
-    // Answering leaves the row where it is for as long as the thread stays open.
-    expect(derive({ listed: [shell("a")], openThreadKey: "local:a", hold: asks.hold }).ids).toEqual(
-      ["a"],
-    );
+    // A resolved request must not keep a successful completion in Needs you.
+    expect(
+      derive({ listed: [finished("a")], openThreadKey: "local:a", hold: asks.hold }).ids,
+    ).toEqual([]);
   });
 
   it("does not count settled and snoozed threads as open work", () => {

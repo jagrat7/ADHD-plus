@@ -281,6 +281,24 @@ export interface WorkspaceContents {
   readonly holds: (thread: SectionThread) => boolean;
 }
 
+export function pinWorkspaceKey(
+  thread: SectionThread & { readonly id: string },
+  memberships: readonly {
+    readonly workspace: Pick<SidebarWorkspace, "key" | "hidden">;
+    readonly holds: WorkspaceContents["holds"];
+  }[],
+  savedName: string | undefined,
+) {
+  const savedKey = savedName === undefined ? undefined : sidebarWorkspaceKey(savedName);
+  let first: string | undefined;
+  for (const { workspace, holds } of memberships) {
+    if (workspace.hidden?.includes(thread.id) || !holds(thread)) continue;
+    if (workspace.key === savedKey) return savedKey;
+    first ??= workspace.key;
+  }
+  return first;
+}
+
 export function workspaceContents(
   workspace: Pick<SidebarWorkspaceDefinition, "projects" | "sections">,
   projects: readonly WorkspaceProject[],
@@ -423,6 +441,7 @@ export type WorkspaceEdit =
       readonly name: string;
       readonly projects: readonly string[];
       readonly sections?: readonly WorkspaceSection[];
+      readonly icon?: string | null;
       readonly notifications?: boolean;
     }
   | {
@@ -433,6 +452,8 @@ export type WorkspaceEdit =
       readonly add: readonly string[];
       readonly removeSections?: readonly WorkspaceSection[];
       readonly addSections?: readonly WorkspaceSection[];
+      /** Null removes it. Left as it is when absent. */
+      readonly icon?: string | null;
       /** Left as it is when absent. */
       readonly notifications?: boolean;
     }
@@ -451,6 +472,8 @@ export type WorkspaceEdit =
       readonly threadIds: readonly string[];
     }
   | { readonly kind: "reorder"; readonly keys: readonly string[] }
+  /** Reorders the pinned thread ids while preserving pins this client does not know. */
+  | { readonly kind: "reorder-pinned"; readonly threadIds: readonly string[] }
   | {
       readonly kind: "pin-threads";
       readonly pin: boolean;
@@ -488,6 +511,18 @@ export function applyWorkspaceEdit(
   const file = blank ? Option.some<Record<string, unknown>>({}) : decodeJsonFile(contents);
   if (Option.isNone(file) || Option.isNone(decodeEntries(file.value)))
     return Result.fail("malformed");
+  if (edit.kind === "reorder-pinned") {
+    const { pinned = [], ...rest } = file.value as { pinned?: readonly string[] };
+    const rank = new Map(edit.threadIds.map((threadId, index) => [threadId, index] as const));
+    const ordered = pinned
+      .filter((threadId) => rank.has(threadId))
+      .sort((left, right) => rank.get(left)! - rank.get(right)!);
+    let nextKnown = 0;
+    const next = pinned.map((threadId) => (rank.has(threadId) ? ordered[nextKnown++]! : threadId));
+    return Result.succeed(
+      `${encodeJsonFile(next.length > 0 ? { ...rest, pinned: next } : rest)}\n`,
+    );
+  }
   if (edit.kind === "pin-threads") {
     const { pinned = [], ...rest } = file.value as { pinned?: readonly string[] };
     const next = edit.pin
@@ -552,6 +587,7 @@ export function applyWorkspaceEdit(
           ...entries,
           {
             name: edit.name,
+            ...(edit.icon ? { icon: edit.icon } : {}),
             projects: edit.projects,
             ...(edit.sections?.length ? { sections: edit.sections } : {}),
             ...(edit.notifications ? { notifications: true } : {}),
@@ -565,8 +601,10 @@ export function applyWorkspaceEdit(
               projects = [],
               sections = [],
               notifications,
+              icon,
               ...rest
             } = entry as {
+              icon?: string;
               projects?: readonly string[];
               sections?: readonly WorkspaceSection[];
               notifications?: boolean;
@@ -579,9 +617,11 @@ export function applyWorkspaceEdit(
               ...(edit.addSections ?? []),
             ];
             const kept = projects.filter((project) => !edit.remove.includes(project));
+            const nextIcon = edit.icon === undefined ? icon : edit.icon;
             return {
               ...rest,
               name: edit.name,
+              ...(nextIcon ? { icon: nextIcon } : {}),
               projects: [...kept, ...edit.add.filter((project) => !kept.includes(project))],
               ...(nextSections.length > 0 ? { sections: nextSections } : {}),
               ...((edit.notifications ?? notifications) ? { notifications: true } : {}),

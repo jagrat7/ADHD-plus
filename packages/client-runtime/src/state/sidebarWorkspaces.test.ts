@@ -29,6 +29,7 @@ import {
   createSidebarWorkspaceAtoms,
   decodeWorkspacesFile,
   mergeWorkspaces,
+  pinWorkspaceKey,
   planWorkspaceProjects,
   planWorkspaceSections,
   SidebarWorkspacesFileError,
@@ -51,6 +52,18 @@ const file = (workspaces: readonly unknown[], extra = {}) =>
   JSON.stringify({ ...extra, workspaces });
 
 describe("workspaces.json", () => {
+  it("keeps a shared project pin in the chosen workspace and falls back when removed", () => {
+    const thread = { id: "t", environmentId: local, projectId: project("api").id, group: null };
+    const a = { workspace: { key: "a" }, holds: () => true };
+    const b = { workspace: { key: "b" }, holds: () => true };
+    expect(pinWorkspaceKey(thread, [a, b], "B")).toBe("b");
+    expect(pinWorkspaceKey(thread, [a, b], undefined)).toBe("a");
+    expect(
+      pinWorkspaceKey(thread, [a, { ...b, workspace: { key: "b", hidden: ["t"] } }], "B"),
+    ).toBe("a");
+    expect(pinWorkspaceKey(thread, [a, { ...b, holds: () => false }], "B")).toBe("a");
+  });
+
   it("keeps the readable workspaces of a file with bad ones, and none of a file that is not JSON", () => {
     expect(
       decodeWorkspacesFile(
@@ -95,6 +108,18 @@ describe("workspaces.json", () => {
     });
     const other = { kind: "create", name: "WALLS", projects: [] } as const;
     expect(applyWorkspaceEdit(contents, other)).toEqual(Result.fail("exists"));
+  });
+
+  it("reorders known pinned threads while preserving pins from another machine", () => {
+    const contents = file([], { pinned: ["a", "unknown", "b", "c"] });
+    const reordered = applyWorkspaceEdit(contents, {
+      kind: "reorder-pinned",
+      threadIds: ["c", "a", "b"],
+    });
+    expect(JSON.parse(Result.getOrThrow(reordered))).toEqual({
+      workspaces: [],
+      pinned: ["c", "unknown", "a", "b"],
+    });
   });
 
   it("leaves a thread out of one workspace until it is shown or moved there again", () => {
@@ -242,18 +267,21 @@ it("takes only the picked sections of a project, and drops them when all of it i
   ]);
 });
 
-it("keeps a workspace's notifications on through other edits, until they are turned off", () => {
+it("keeps a workspace's icon and notifications through other edits, until they are removed", () => {
   const update = { kind: "update", key: "work", name: "Work", remove: [], add: [] } as const;
   const on = Result.getOrThrow(
-    applyWorkspaceEdit(file([{ name: "Work" }]), { ...update, notifications: true }),
+    applyWorkspaceEdit(file([{ name: "Work" }]), { ...update, icon: "star", notifications: true }),
   );
   const read = (contents: string) => decodeWorkspacesFile(contents).workspaces[0];
   expect(read(Result.getOrThrow(applyWorkspaceEdit(on, update)))).toMatchObject({
+    icon: "star",
     notifications: true,
   });
-  expect(
-    read(Result.getOrThrow(applyWorkspaceEdit(on, { ...update, notifications: false }))),
-  ).not.toHaveProperty("notifications");
+  const off = read(
+    Result.getOrThrow(applyWorkspaceEdit(on, { ...update, icon: null, notifications: false })),
+  );
+  expect(off).not.toHaveProperty("notifications");
+  expect(off).not.toHaveProperty("icon");
 });
 
 effectIt.effect("saves into the file as it is now, and refuses to replace a newer edit", () =>

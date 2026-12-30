@@ -264,6 +264,33 @@ describe("V2 environment commands", () => {
     }).pipe(Effect.provide(layerTestRandom)),
   );
 
+  it.effect(
+    "marks a thread when its message invokes the CEO skill, and unmarks it the next time",
+    () =>
+      Effect.gen(function* () {
+        for (const tags of [undefined, ["ceo"]]) {
+          const commands: OrchestrationV2Command[] = [];
+          const projection = { ...v2Projection, thread: { ...v2Projection.thread, tags } };
+          const supervisor = yield* makeSupervisor({ commands, projects: [], projection });
+          yield* startThreadTurn({
+            threadId: v2ThreadId,
+            message: {
+              messageId: MessageId.make("message-ceo"),
+              role: "user",
+              text: "$ceo take over",
+              attachments: [],
+            },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+          expect(commands).toMatchObject([
+            { type: "message.dispatch" },
+            { type: "thread.tag.set", tag: "ceo", tagged: tags === undefined },
+          ]);
+        }
+      }).pipe(Effect.provide(layerTestRandom)),
+  );
+
   it.effect("preserves an existing worktree and branch during first-message launch", () =>
     Effect.gen(function* () {
       const launches: OrchestrationV2ThreadLaunchInput[] = [];

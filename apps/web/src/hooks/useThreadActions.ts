@@ -61,6 +61,7 @@ import {
   readThreadShells,
   waitForThreadShell,
 } from "../state/entities";
+import { useLocalStorage, writeLocalStorageValue } from "./useLocalStorage";
 import { useUiStateStore } from "../uiStateStore";
 import { useDiffPanelStore } from "../diffPanelStore";
 import { usePreviewMiniPlayerStore } from "../previewMiniPlayerStore";
@@ -77,6 +78,33 @@ import { showThreadUndoNotice } from "./showThreadUndoNotice";
 import { useAtomCommand } from "../state/use-atom-command";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
+
+const emptyPinWorkspaces: Readonly<Record<string, string>> = {};
+const pinWorkspaceStorage = [
+  "sidebar:pin-workspaces",
+  emptyPinWorkspaces,
+  Schema.Record(Schema.String, Schema.String),
+] as const;
+
+export function usePinWorkspaces() {
+  return useLocalStorage(...pinWorkspaceStorage)[0];
+}
+
+function rememberPinWorkspace(target: ScopedThreadRef, name: string | null) {
+  const [key, initial, schema] = pinWorkspaceStorage;
+  writeLocalStorageValue(
+    key,
+    (current) => {
+      const next = { ...current };
+      if (name === null) delete next[scopedThreadKey(target)];
+      else next[scopedThreadKey(target)] = name;
+      return next;
+    },
+    initial,
+    schema,
+    { keepRejected: true },
+  );
+}
 
 export class ThreadArchiveBlockedError extends Schema.TaggedError<ThreadArchiveBlockedError>()(
   "ThreadArchiveBlockedError",
@@ -991,8 +1019,12 @@ export function useThreadActions() {
   };
 
   const pinThread = async (target: ScopedThreadRef, opts: { orderKey?: string } = {}) => {
+    const workspace = useUiStateStore.getState().sidebarWorkspace?.name ?? null;
     const result = await sendPin(target, opts);
-    if (result._tag === "Success") announce(m(msg("Pinned 1 thread")));
+    if (result._tag === "Success") {
+      rememberPinWorkspace(target, workspace);
+      announce(m(msg("Pinned 1 thread")));
+    }
     return result;
   };
 

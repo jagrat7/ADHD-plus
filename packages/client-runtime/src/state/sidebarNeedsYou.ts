@@ -6,6 +6,7 @@ import { effectiveSnoozed } from "./threadSettled.ts";
 import {
   hasUnseenCompletion,
   resolveThreadListRowStatus,
+  resolveThreadListStatus,
   resolveThreadRequest,
 } from "./threadStatus.ts";
 
@@ -26,25 +27,31 @@ function finishedUnread(thread: EnvironmentThreadShell, visitedAt: ReadVisitedAt
   return ["ready", "failed", "limited", "action"].includes(resolveThreadListRowStatus(row));
 }
 
+/** A failed run needs attention, while a successful completion does not. */
+function failedUnread(thread: EnvironmentThreadShell, visitedAt: ReadVisitedAt): boolean {
+  const row = { ...thread, lastVisitedAt: visitedAt(thread) };
+  if (!hasUnseenCompletion(row)) return false;
+  return ["failed", "limited"].includes(resolveThreadListRowStatus(row));
+}
+
 /** Which row the open thread keeps in Needs you, fixed for as long as it stays open. */
 export interface NeedsYouHold {
   /** The open thread and the filter it was opened under. */
   readonly visit: string | null;
-  readonly as: "request" | "finished" | null;
+  readonly as: "request" | "failed" | null;
 }
 
 export const NO_NEEDS_YOU_HOLD: NeedsYouHold = { visit: null, as: null };
 
 /**
- * The threads the Needs you section lists, requests first. Opening a finished thread reads it and
+ * The threads the Needs you section lists, requests first. Opening a failed thread reads it and
  * answering a request resolves it, but the open thread stays in the section until the user leaves
- * it, so its row does not move under the pointer. A thread that finishes while open is not unread,
- * so it does not enter the section either.
+ * it, so its row does not move under the pointer. Successful completions stay out of this section.
  */
 export function deriveNeedsYou<T extends EnvironmentThreadShell>(input: {
   /** Threads of the current filter that would otherwise list as open or working. */
   readonly listed: readonly T[];
-  /** Threads the filter hides. Only their requests list, never what they finished. */
+  /** Threads the filter hides. Questions and failed runs still need attention from anywhere. */
   readonly outside: readonly T[];
   readonly openThreadKey: string | null;
   readonly filterKey: string;
@@ -62,30 +69,28 @@ export function deriveNeedsYou<T extends EnvironmentThreadShell>(input: {
     const as =
       resolveThreadRequest(open) !== null
         ? "request"
-        : input.hold.visit === visit
-          ? input.hold.as
-          : openListed !== undefined && finishedUnread(open, input.visitedAt)
-            ? "finished"
-            : null;
+        : failedUnread(open, input.visitedAt) ||
+            (input.hold.visit === visit &&
+              input.hold.as === "failed" &&
+              ["failed", "limited"].includes(resolveThreadListStatus(open)))
+          ? "failed"
+          : null;
     hold = input.hold.visit === visit && input.hold.as === as ? input.hold : { visit, as };
   }
   const requests: T[] = [];
-  const finished: T[] = [];
-  for (const [threads, isListed] of [
-    [listed, true],
-    [outside, false],
-  ] as const) {
+  const failed: T[] = [];
+  for (const threads of [listed, outside]) {
     for (const thread of threads) {
       if (thread === open) {
         if (hold.as === "request") requests.push(thread);
-        else if (hold.as === "finished") finished.push(thread);
+        else if (hold.as === "failed") failed.push(thread);
       } else if (resolveThreadRequest(thread) !== null) requests.push(thread);
-      else if (isListed && finishedUnread(thread, input.visitedAt)) finished.push(thread);
+      else if (failedUnread(thread, input.visitedAt)) failed.push(thread);
     }
   }
   const sorted = (threads: readonly T[]) =>
     ungroupedThreads(threads, (flat) => sortInboxThreadsByReturn(flat, input.returnedAt));
-  return { threads: [...sorted(requests), ...sorted(finished)], hold };
+  return { threads: [...sorted(requests), ...sorted(failed)], hold };
 }
 
 /** The threads that are neither settled nor snoozed. */

@@ -1,3 +1,4 @@
+import { CEO_THREAD_TAG, invokesCeoSkill } from "../ceoThreads.ts";
 import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
@@ -702,6 +703,22 @@ export const pinThread = Effect.fn("EnvironmentCommands.pinThread")(function* (
   });
 });
 
+export interface SetThreadTagInput extends ThreadCommandInput {
+  readonly tag: string;
+  readonly tagged: boolean;
+}
+export const setThreadTag = Effect.fn("EnvironmentCommands.setThreadTag")(function* (
+  input: SetThreadTagInput,
+) {
+  return yield* dispatch({
+    type: "thread.tag.set",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    tag: input.tag,
+    tagged: input.tagged,
+  });
+});
+
 export interface SetThreadAutoSettleInput extends ThreadCommandInput {
   readonly enabled: boolean;
 }
@@ -893,7 +910,29 @@ export const setThreadGroup = Effect.fn("EnvironmentCommands.setThreadGroup")(fu
 // it when manualContinuationOfRunId is set.
 const MANUAL_CONTINUATION_FALLBACK_TEXT = "Continue where you left off.";
 
+/** Invoking the CEO skill again turns CEO mode off, so this flips the thread's mark. */
+const toggleCeoThread = Effect.fn("EnvironmentCommands.toggleCeoThread")(function* (
+  threadId: ThreadId,
+) {
+  const { thread } = yield* getProjection(threadId, { fields: [] });
+  yield* setThreadTag({
+    threadId,
+    tag: CEO_THREAD_TAG,
+    tagged: thread.tags?.includes(CEO_THREAD_TAG) !== true,
+  });
+});
+
 export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(function* (
+  input: StartThreadTurnInput,
+) {
+  const sent = yield* sendThreadTurn(input);
+  // The message is already sent, so a failed mark must not report a failed send.
+  if (invokesCeoSkill(input.message.text))
+    yield* toggleCeoThread(input.threadId).pipe(Effect.ignore);
+  return sent;
+});
+
+const sendThreadTurn = Effect.fn("EnvironmentCommands.sendThreadTurn")(function* (
   input: StartThreadTurnInput,
 ) {
   if (input.waitForSession) yield* awaitSession();

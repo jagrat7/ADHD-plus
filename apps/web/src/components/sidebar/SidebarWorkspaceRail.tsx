@@ -22,7 +22,6 @@ import {
   type DragMoveEvent,
   DragOverlay,
   MouseSensor,
-  useDraggable,
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
@@ -202,10 +201,17 @@ function SortableTile(props: { readonly id: string; readonly children: ReactNode
   );
 }
 
-function PinnedTile(props: { readonly id: string; readonly children: ReactNode }) {
-  const { setNodeRef, listeners, isDragging } = useDraggable({ id: props.id });
+function SortablePinnedTile(props: { readonly id: string; readonly children: ReactNode }) {
+  const { setNodeRef, listeners, transform, transition, isDragging } = useSortable({
+    id: props.id,
+  });
   return (
-    <div ref={setNodeRef} {...listeners} className={cn("shrink-0", isDragging && "opacity-30")}>
+    <div
+      ref={setNodeRef}
+      {...listeners}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
+      className={cn("shrink-0", isDragging && "opacity-30")}
+    >
       {props.children}
     </div>
   );
@@ -293,6 +299,18 @@ export function SidebarWorkspaceRail(props: {
   const pinnedThreads = props.workspacesState.pinned.flatMap(
     ({ threadId }) => props.threads.find((thread) => thread.id === threadId) ?? [],
   );
+  const [droppedPinOrder, setDroppedPinOrder] = useState<readonly string[] | null>(null);
+  const orderedPinnedThreads =
+    droppedPinOrder === null
+      ? pinnedThreads
+      : [...pinnedThreads].sort((left, right) => {
+          const leftIndex = droppedPinOrder.indexOf(pinKey(left));
+          const rightIndex = droppedPinOrder.indexOf(pinKey(right));
+          return (
+            (leftIndex < 0 ? Number.MAX_SAFE_INTEGER : leftIndex) -
+            (rightIndex < 0 ? Number.MAX_SAFE_INTEGER : rightIndex)
+          );
+        });
 
   const railRef = useRef<HTMLElement>(null);
   const [draggedPin, setDraggedPin] = useState<{
@@ -306,6 +324,30 @@ export function SidebarWorkspaceRail(props: {
     return x < rail.left || x > rail.right;
   };
   const draggedThread = pinnedThreads.find((thread) => pinKey(thread) === draggedPin?.key);
+  const reorderPinned = async ({ active, over }: DragEndEvent) => {
+    if (!over || String(active.id) === String(over.id)) return;
+    const keys = orderedPinnedThreads.map(pinKey);
+    const from = keys.indexOf(String(active.id));
+    const to = keys.indexOf(String(over.id));
+    if (from < 0 || to < 0) return;
+    const order = arrayMove(keys, from, to);
+    setDroppedPinOrder(order);
+    const orderedThreadIds = order.flatMap(
+      (key) => orderedPinnedThreads.find((thread) => pinKey(thread) === key)?.id ?? [],
+    );
+    const environmentIds = new Set(
+      props.workspacesState.pinned.flatMap((pin) => pin.environmentIds),
+    );
+    await Promise.all(
+      [...environmentIds].map((environmentId) =>
+        editWorkspaces({
+          environmentId,
+          input: { kind: "reorder-pinned", threadIds: orderedThreadIds },
+        }),
+      ),
+    );
+    setDroppedPinOrder((current) => (current === order ? null : current));
+  };
 
   const statusText = (state: ThreadTileState, thread: EnvironmentThreadShell) => {
     if (state === "finished") return gt`Finished`;
@@ -463,6 +505,7 @@ export function SidebarWorkspaceRail(props: {
         <DndContext
           sensors={sensors}
           autoScroll={false}
+          collisionDetection={closestCenter}
           onDragStart={({ active }) => setDraggedPin({ key: String(active.id), isOffRail: false })}
           onDragMove={(event) => {
             const isOff = isOffRail(event);
@@ -474,13 +517,19 @@ export function SidebarWorkspaceRail(props: {
           onDragEnd={(event) => {
             setDraggedPin(null);
             if (draggedThread && isOffRail(event)) props.onUnpin(draggedThread);
+            else void reorderPinned(event);
           }}
         >
-          {pinnedThreads.map((thread) => (
-            <PinnedTile key={pinKey(thread)} id={pinKey(thread)}>
-              {pinnedTile(thread)}
-            </PinnedTile>
-          ))}
+          <SortableContext
+            items={orderedPinnedThreads.map(pinKey)}
+            strategy={verticalListSortingStrategy}
+          >
+            {orderedPinnedThreads.map((thread) => (
+              <SortablePinnedTile key={pinKey(thread)} id={pinKey(thread)}>
+                {pinnedTile(thread)}
+              </SortablePinnedTile>
+            ))}
+          </SortableContext>
           {createPortal(
             <DragOverlay
               className={cn("pointer-events-none", draggedPin?.isOffRail && "opacity-50")}
@@ -508,11 +557,11 @@ export function SidebarWorkspaceRail(props: {
           projectGroups={props.projectGroups}
           threads={props.threads}
           environmentId={props.primaryEnvironmentId ?? props.environments[0]?.environmentId ?? null}
-          onSaved={(saved) => {
-            const wasChosen = editing.workspace !== null && chosenKey === editing.workspace.key;
+          onSaved={(saved, key) => {
+            const wasChosen = key !== null && chosenKey === key;
             if (saved === null) {
               if (wasChosen) props.onChoose(null);
-            } else if (editing.workspace === null || wasChosen) {
+            } else if (key === null || wasChosen) {
               props.onChoose({ ...saved, groupId: wasChosen ? (chosen?.groupId ?? null) : null });
             }
           }}

@@ -21,14 +21,14 @@ import {
   PlusIcon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import type { SidebarProjectSnapshot } from "~/sidebarProjectGrouping";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { sidebarWorkspaces } from "~/state/workspaces";
 import { textDirection } from "~/textDirection";
-import { ProjectFavicon, ThreadGroupIcon } from "../ProjectFavicon";
+import { ProjectFavicon, ProjectIconGlyph, ThreadGroupIcon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -40,7 +40,72 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Switch } from "../ui/switch";
+import { stackedThreadToast, toastManager } from "../ui/toast";
+
+// The full Lucide set loads only when the picker opens.
+const LucideIconPane = lazy(() =>
+  import("../settings/ProjectIconPickerDialog").then((module) => ({
+    default: module.LucideIconPane,
+  })),
+);
+
+function WorkspaceIconPicker(props: {
+  icon: string | null;
+  savedIcon: string | null;
+  /** Its first letter shows while there is no icon, as on the workspace strip. */
+  name: string;
+  onChange: (icon: string | null) => void;
+}) {
+  const gt = useGT();
+  const [isOpen, setIsOpen] = useState(false);
+  const pick = (icon: string | null) => {
+    props.onChange(icon);
+    setIsOpen(false);
+  };
+  return (
+    <Popover open={isOpen} onOpenChange={setIsOpen}>
+      <PopoverTrigger
+        render={
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            aria-label={gt`Choose icon`}
+            title={gt`Choose icon`}
+          />
+        }
+      >
+        {props.icon ? (
+          <ProjectIconGlyph
+            icon={{ kind: "lucide", name: props.icon, color: "gray" }}
+            className="size-4"
+          />
+        ) : (
+          <span className="font-semibold uppercase">{Array.from(props.name)[0] ?? "?"}</span>
+        )}
+      </PopoverTrigger>
+      <PopoverPopup align="start" width="md" aria-label={gt`Choose icon`}>
+        <Suspense fallback={<div className="h-75" />}>
+          <LucideIconPane
+            selected={props.icon}
+            savedIcon={props.savedIcon}
+            color="gray"
+            onSelect={pick}
+          />
+        </Suspense>
+        {props.icon ? (
+          <div className="flex justify-end pt-3">
+            <Button type="button" size="xs" variant="ghost" onClick={() => pick(null)}>
+              <T>Remove icon</T>
+            </Button>
+          </div>
+        ) : null}
+      </PopoverPopup>
+    </Popover>
+  );
+}
 
 /** The sections of a project's threads, by name. */
 function sectionsOf(
@@ -188,7 +253,7 @@ function ProjectRow(props: {
   );
 }
 
-/** Makes a workspace, or edits or deletes `workspace`. */
+/** Makes a workspace, or edits or deletes `workspace`. Edits save as they are made. */
 export function WorkspaceDialog(props: {
   workspace: SidebarWorkspace | null;
   workspaces: readonly SidebarWorkspace[];
@@ -196,14 +261,20 @@ export function WorkspaceDialog(props: {
   threads: readonly EnvironmentThreadShell[];
   /** Where a new workspace is saved. */
   environmentId: EnvironmentId | null;
-  onSaved: (workspace: { name: string; projects: readonly string[] } | null) => void;
+  /** `key` is the one the workspace had before, or null for a new one. */
+  onSaved: (
+    workspace: { name: string; projects: readonly string[] } | null,
+    key: string | null,
+  ) => void;
   onClose: () => void;
 }) {
-  const { workspace } = props;
+  // What the file has once every save so far lands; null until a new workspace is created.
+  const [workspace, setWorkspace] = useState(props.workspace);
   const gt = useGT();
   const messages = useMessages();
   const editFile = useAtomCommand(sidebarWorkspaces.edit, { reportFailure: false });
   const [name, setName] = useState(workspace?.name ?? "");
+  const [icon, setIcon] = useState(workspace?.icon ?? null);
   const [notifications, setNotifications] = useState(workspace?.notifications === true);
   const [picks, setPicks] = useState<ReadonlyMap<string, WorkspacePick>>(
     () =>
@@ -246,82 +317,144 @@ export function WorkspaceDialog(props: {
     )
     .map((group) => group.projectKey);
   const isAllExpanded = expandable.every((projectKey) => expanded.has(projectKey));
-  const setPick = (projectKey: string, pick: WorkspacePick | null) =>
-    setPicks((current) => {
-      const next = new Map(current);
-      if (pick === null || pick.length === 0) next.delete(projectKey);
-      else next.set(projectKey, pick);
-      return next;
-    });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const trimmedName = name.trim();
   const isTaken = props.workspaces.some(
-    (other) => other.key !== workspace?.key && other.key === sidebarWorkspaceKey(trimmedName),
+    (other) =>
+      other.key !== workspace?.key &&
+      other.key !== props.workspace?.key &&
+      other.key === sidebarWorkspaceKey(trimmedName),
   );
   const environmentIds =
     workspace?.environmentIds ?? (props.environmentId === null ? [] : [props.environmentId]);
   const canSave = trimmedName !== "" && !isTaken && environmentIds.length > 0;
 
-  const run = async (
+  /** The message of the first machine's file that did not take the edit. */
+  const run = async (edit: WorkspaceEdit): Promise<string | null> => {
+    const results = await Promise.all(
+      environmentIds.map((environmentId) => editFile({ environmentId, input: edit })),
+    );
+    const failed = results.find((result) => result._tag === "Failure");
+    return failed?._tag === "Failure"
+      ? (thrownErrorMessage(squashAtomCommandFailure(failed), messages) ??
+          gt`Check the connection and try again.`)
+      : null;
+  };
+  const planContents = (nextPicks: ReadonlyMap<string, WorkspacePick>) => {
+    const entries = workspace?.projects ?? [];
+    const listed = workspace?.sections ?? [];
+    const { remove, add } = planWorkspaceProjects({
+      entries,
+      groups: props.projectGroups.map((group) => ({
+        projects: group.memberProjects,
+        ticked: nextPicks.get(group.projectKey) === "all",
+      })),
+    });
+    const sections = planWorkspaceSections({
+      sections: listed,
+      groups: props.projectGroups.map((group) => ({
+        projects: group.memberProjects,
+        pick: nextPicks.get(group.projectKey),
+      })),
+    });
+    return {
+      edit: { remove, add, removeSections: sections.remove, addSections: sections.add },
+      projects: [...entries.filter((entry) => !remove.includes(entry)), ...add],
+      sections: [
+        ...listed.filter((section) => !sections.remove.includes(section)),
+        ...sections.add,
+      ],
+    };
+  };
+  /** Saves one change to an existing workspace. A new one keeps its changes until it is created. */
+  const save = async (change: {
+    name?: string;
+    icon?: string | null;
+    notifications?: boolean;
+    picks?: ReadonlyMap<string, WorkspacePick>;
+  }) => {
+    if (workspace === null) return;
+    const { edit, projects, sections } = planContents(change.picks ?? picks);
+    const nextName = change.name ?? workspace.name;
+    const nextIcon = change.icon === undefined ? icon : change.icon;
+    const nextNotifications = change.notifications ?? notifications;
+    // Later changes build on this one, without waiting for it to reach the file.
+    setWorkspace({
+      ...workspace,
+      key: sidebarWorkspaceKey(nextName),
+      name: nextName,
+      icon: nextIcon ?? undefined,
+      notifications: nextNotifications,
+      projects,
+      sections,
+    });
+    const failure = await run({
+      kind: "update",
+      key: workspace.key,
+      name: nextName,
+      ...(nextIcon === (workspace.icon ?? null) ? {} : { icon: nextIcon }),
+      notifications: nextNotifications,
+      ...edit,
+    });
+    if (failure === null) {
+      props.onSaved({ name: nextName, projects }, workspace.key);
+      return;
+    }
+    // The next change then saves this one too.
+    setWorkspace(workspace);
+    toastManager.add(
+      stackedThreadToast({
+        type: "error",
+        title: gt`Failed to save workspace`,
+        description: failure,
+      }),
+    );
+  };
+  const saveName = () => {
+    if (workspace !== null && canSave && trimmedName !== workspace.name)
+      void save({ name: trimmedName });
+  };
+  const setPick = (projectKey: string, pick: WorkspacePick | null) => {
+    const next = new Map(picks);
+    if (pick === null || pick.length === 0) next.delete(projectKey);
+    else next.set(projectKey, pick);
+    setPicks(next);
+    void save({ picks: next });
+  };
+  const close = () => {
+    if (busy) return;
+    saveName();
+    props.onClose();
+  };
+  const createOrDelete = async (
     edit: WorkspaceEdit,
     saved: { name: string; projects: readonly string[] } | null,
   ) => {
     setBusy(true);
     setError(null);
-    const results = await Promise.all(
-      environmentIds.map((environmentId) => editFile({ environmentId, input: edit })),
-    );
+    const failure = await run(edit);
     setBusy(false);
-    const failed = results.find((result) => result._tag === "Failure");
-    if (failed?._tag === "Failure") {
-      setError(
-        thrownErrorMessage(squashAtomCommandFailure(failed), messages) ??
-          gt`Check the connection and try again.`,
-      );
+    if (failure !== null) {
+      setError(failure);
       return;
     }
-    props.onSaved(saved);
+    props.onSaved(saved, workspace?.key ?? null);
     props.onClose();
   };
-  const save = () => {
+  const create = () => {
     if (!canSave || busy) return;
-    const entries = workspace?.projects ?? [];
-    const { remove, add } = planWorkspaceProjects({
-      entries,
-      groups: props.projectGroups.map((group) => ({
-        projects: group.memberProjects,
-        ticked: picks.get(group.projectKey) === "all",
-      })),
-    });
-    const sections = planWorkspaceSections({
-      sections: workspace?.sections ?? [],
-      groups: props.projectGroups.map((group) => ({
-        projects: group.memberProjects,
-        pick: picks.get(group.projectKey),
-      })),
-    });
-    const projects = [...entries.filter((entry) => !remove.includes(entry)), ...add];
-    void run(
-      workspace === null
-        ? {
-            kind: "create",
-            name: trimmedName,
-            projects,
-            sections: sections.add,
-            notifications,
-          }
-        : {
-            kind: "update",
-            key: workspace.key,
-            name: trimmedName,
-            remove,
-            add,
-            removeSections: sections.remove,
-            addSections: sections.add,
-            notifications,
-          },
+    const { edit, projects } = planContents(picks);
+    void createOrDelete(
+      {
+        kind: "create",
+        name: trimmedName,
+        icon,
+        projects,
+        sections: edit.addSections,
+        notifications,
+      },
       { name: trimmedName, projects },
     );
   };
@@ -330,7 +463,7 @@ export function WorkspaceDialog(props: {
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !busy) props.onClose();
+        if (!open) close();
       }}
     >
       <DialogPopup className="sm:max-w-md">
@@ -338,7 +471,8 @@ export function WorkspaceDialog(props: {
           className="flex min-h-0 flex-col"
           onSubmit={(event) => {
             event.preventDefault();
-            save();
+            if (workspace === null) create();
+            else close();
           }}
         >
           <DialogHeader>
@@ -350,19 +484,37 @@ export function WorkspaceDialog(props: {
             )}
           </DialogHeader>
           <DialogPanel>
-            <Input
-              aria-label={gt`Workspace name`}
-              placeholder={gt`Workspace name`}
-              autoFocus
-              autoComplete="off"
-              maxLength={80}
-              value={name}
-              aria-invalid={isTaken || undefined}
-              onChange={(event) => setName(event.currentTarget.value)}
-            />
+            <div className="flex items-center gap-2">
+              <WorkspaceIconPicker
+                icon={icon}
+                savedIcon={props.workspace?.icon ?? null}
+                name={trimmedName}
+                onChange={(next) => {
+                  setIcon(next);
+                  void save({ icon: next });
+                }}
+              />
+              <Input
+                aria-label={gt`Workspace name`}
+                placeholder={gt`Workspace name`}
+                autoFocus
+                autoComplete="off"
+                maxLength={80}
+                value={name}
+                aria-invalid={isTaken || undefined}
+                onChange={(event) => setName(event.currentTarget.value)}
+                onBlur={saveName}
+              />
+            </div>
             <label className="flex min-h-8 cursor-pointer items-center justify-between gap-4 text-sm">
               <T>Enable notifications</T>
-              <Switch checked={notifications} onCheckedChange={setNotifications} />
+              <Switch
+                checked={notifications}
+                onCheckedChange={(next) => {
+                  setNotifications(next);
+                  void save({ notifications: next });
+                }}
+              />
             </label>
             <div>
               <div className="flex min-h-8 items-center justify-between gap-4 text-xs font-medium text-muted-foreground">
@@ -417,18 +569,22 @@ export function WorkspaceDialog(props: {
                   type="button"
                   variant="destructive-outline"
                   disabled={busy}
-                  onClick={() => void run({ kind: "delete", key: workspace.key }, null)}
+                  onClick={() => void createOrDelete({ kind: "delete", key: workspace.key }, null)}
                 >
                   <T>Delete workspace</T>
                 </Button>
               </span>
             )}
-            <Button type="button" variant="outline" disabled={busy} onClick={props.onClose}>
-              <T>Cancel</T>
-            </Button>
-            <Button type="submit" disabled={busy || !canSave}>
-              {workspace === null ? gt`Create workspace` : gt`Save`}
-            </Button>
+            {workspace === null ? (
+              <>
+                <Button type="button" variant="outline" disabled={busy} onClick={close}>
+                  <T>Cancel</T>
+                </Button>
+                <Button type="submit" disabled={busy || !canSave}>
+                  <T>Create workspace</T>
+                </Button>
+              </>
+            ) : null}
           </DialogFooter>
         </form>
       </DialogPopup>

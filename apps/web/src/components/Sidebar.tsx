@@ -63,7 +63,9 @@ import {
   NO_NEEDS_YOU_HOLD,
   threadsWithOpenWork,
 } from "@t3tools/client-runtime/state/sidebar-needs-you";
+import { CEO_THREAD_TAG, ceoThreadsFirst, isCeoThread } from "@t3tools/client-runtime/ceo-threads";
 import {
+  pinWorkspaceKey,
   resolveWorkspaceFilter,
   sidebarWorkspaceKey,
   type SidebarWorkspace,
@@ -157,6 +159,7 @@ import {
 import {
   canTurnThreadIntoProject,
   useMarkThreadVisited,
+  usePinWorkspaces,
   useThreadActions,
 } from "../hooks/useThreadActions";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
@@ -686,13 +689,22 @@ function useSidebarThreads(input: {
   });
 
   const { pinnedThreads, snoozedThreads, settledThreads, hiddenThreads } = partition;
+  // Folders separate threads by project already, and a list of one task needs no label.
+  const listsTasks = folderGroups === null && scopedGroupId === null;
+  // A CEO thread leads its section, or the whole list when it is in none.
+  const leadsList = (thread: EnvironmentThreadShell) =>
+    isCeoThread(thread) && !(listsTasks && thread.group);
+  const ceoThreads = partition.activeThreads.filter(leadsList);
   const localLastVisitedAtById = useUiStateStore((store) => store.threadLastVisitedAtById);
   const [needsYouHold, setNeedsYouHold] = useState(NO_NEEDS_YOU_HOLD);
   const needsYou = deriveNeedsYou({
     // Boring mode keeps every thread of the filter in its project's folder.
     listed:
       folderGroups === null
-        ? [...partition.activeThreads, ...partition.workingThreads]
+        ? [
+            ...partition.activeThreads.filter((thread) => !isCeoThread(thread)),
+            ...partition.workingThreads,
+          ]
         : EMPTY_THREADS,
     outside: partition.outsideThreads,
     openThreadKey: routeRowThreadKey,
@@ -711,15 +723,17 @@ function useSidebarThreads(input: {
     needsYouThreads.length === 0
       ? list
       : list.filter((thread) => !needsYouThreads.includes(thread));
-  // Folders separate threads by project already, and a list of one task needs no label.
-  const listsTasks = folderGroups === null && scopedGroupId === null;
   const [collapsedTaskIds, setCollapsedTaskIds] = useLocalStorage(
     COLLAPSED_TASKS_KEY,
     NO_COLLAPSED_TASKS,
     CollapsedTaskIds,
   );
-  const openThreads = withoutNeedsYou(partition.activeThreads);
-  const activeThreads = listsTasks ? adjacentGroupMembers(openThreads, true) : openThreads;
+  const openThreads = withoutNeedsYou(
+    partition.activeThreads.filter((thread) => !leadsList(thread)),
+  );
+  const activeThreads = listsTasks
+    ? ceoThreadsFirst(adjacentGroupMembers(openThreads, true))
+    : openThreads;
   const taskById = new Map<string, ThreadGroup>();
   for (const { group } of threads) {
     // A task's icon lives on its threads; the first that has one shows.
@@ -728,9 +742,11 @@ function useSidebarThreads(input: {
   const workingThreads = withoutNeedsYou(partition.workingThreads);
   // The open thread keeps a row when the filter hides it, so the user can see where they are.
   const openHiddenThreads = routeThreadOnly(hiddenThreads, routeRowThreadKey).filter(
-    (thread) => !needsYouThreads.includes(thread),
+    (thread) =>
+      !needsYouThreads.includes(thread) &&
+      (input.placement.currentKey === null || thread.pinnedAt == null),
   );
-  const topThreads = [...openHiddenThreads, ...needsYouThreads];
+  const topThreads = [...openHiddenThreads, ...ceoThreads, ...needsYouThreads];
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
     // Pages hold a project's threads, so they cannot fill a list of one group's.
@@ -796,11 +812,12 @@ function useSidebarThreads(input: {
             canShowLess: showAll && hidden.length > 0,
           };
         });
-  // The open thread keeps its row in a collapsed section.
+  // The open thread and CEO threads keep their row in a collapsed section.
   const isCollapsedAway = (thread: EnvironmentThreadShell) =>
     listsTasks &&
     thread.group != null &&
     collapsedTaskIds.includes(thread.group.id) &&
+    !isCeoThread(thread) &&
     threadShellKey(thread) !== routeRowThreadKey;
   const collapsedThreadKeys = new Set(activeThreads.filter(isCollapsedAway).map(threadShellKey));
   const orderedThreads = [
@@ -815,6 +832,7 @@ function useSidebarThreads(input: {
   ];
   const sectionByThreadKey = new Map<string, SidebarSection>();
   for (const [list, section] of [
+    [ceoThreads, "active"],
     [needsYouThreads, "active"],
     [openHiddenThreads, "active"],
     [openHiddenThreads.filter((thread) => partition.isSnoozed(thread)), "snoozed"],
@@ -833,6 +851,7 @@ function useSidebarThreads(input: {
     ...partition,
     activeThreads,
     workingThreads,
+    ceoThreads,
     needsYouThreads,
     listsTasks,
     taskById,
@@ -934,38 +953,41 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     isWorking: inboxObservation.isWorking,
     inboxReturnAt: inboxObservation.returnedAt,
     sortSettled,
-    overrideThread:
-      optimisticDrop === null
-        ? undefined
-        : (thread, threadKey) => {
-            if (optimisticDrop.key !== threadKey) return null;
-            const projected = applySidebarThreadDrop(
-              thread,
-              optimisticDrop.section,
-              optimisticDrop.occurredAt,
-              optimisticDrop.assignedKeys.get(threadKey),
-            );
-            const group = optimisticDrop.group ? { group: optimisticDrop.group.to } : {};
-            const section: SidebarSection =
-              optimisticDrop.section === "pinned"
-                ? "pinned"
-                : optimisticDrop.section === "settled"
-                  ? "settled"
-                  : workingShelfEnabled && isThreadWorking(projected)
-                    ? "working"
-                    : "active";
-            return {
-              section,
-              thread: optimisticDrop.clearsSnooze
-                ? { ...projected, ...group }
-                : {
-                    ...projected,
-                    ...group,
-                    snoozedAt: thread.snoozedAt,
-                    snoozedUntil: thread.snoozedUntil,
-                  },
-            };
-          },
+    overrideThread: (thread, threadKey) => {
+      if (optimisticDrop === null || optimisticDrop.key !== threadKey)
+        // Neither work nor a pin takes a CEO thread out of its section.
+        return isCeoThread(thread) &&
+          thread.settledOverride !== "settled" &&
+          !effectiveSnoozed(thread, { now: preciseNow })
+          ? { section: "active", thread }
+          : null;
+      const projected = applySidebarThreadDrop(
+        thread,
+        optimisticDrop.section,
+        optimisticDrop.occurredAt,
+        optimisticDrop.assignedKeys.get(threadKey),
+      );
+      const group = optimisticDrop.group ? { group: optimisticDrop.group.to } : {};
+      const section: SidebarSection =
+        optimisticDrop.section === "pinned"
+          ? "pinned"
+          : optimisticDrop.section === "settled"
+            ? "settled"
+            : workingShelfEnabled && isThreadWorking(projected)
+              ? "working"
+              : "active";
+      return {
+        section,
+        thread: optimisticDrop.clearsSnooze
+          ? { ...projected, ...group }
+          : {
+              ...projected,
+              ...group,
+              snoozedAt: thread.snoozedAt,
+              snoozedUntil: thread.snoozedUntil,
+            },
+      };
+    },
   });
   const listed = new Set(partition.visibleThreads);
   const hiddenThreads =
@@ -1464,6 +1486,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       .get(`${thread.environmentId}:${thread.projectId}`)
       ?.some((entry) => entry.workspace === workspace && entry.holds(thread)) === true;
   const editWorkspaces = useAtomCommand(sidebarWorkspaces.edit, { reportFailure: false });
+  const setThreadTag = useOrchestrationCommand(threadEnvironment.setTag, { reportFailure: false });
   /** Keeps a thread that joins this section in the workspace on screen, when it has only some of the project's sections. */
   const addSectionHere = (
     group: ThreadGroup,
@@ -1664,11 +1687,26 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     excludedEnvironmentIds.size === 0
       ? allThreads
       : allThreads.filter((thread) => !excludedEnvironmentIds.has(thread.environmentId));
+  const pinWorkspaces = usePinWorkspaces();
+  const workspaceThreads =
+    currentWorkspace === null
+      ? threads
+      : threads.map((thread) => {
+          if (thread.pinnedAt == null || placedByThreadId.has(thread.id)) return thread;
+          const name = pinWorkspaces[threadShellKey(thread)];
+          const memberships = workspacesByProjectKey.get(
+            `${thread.environmentId}:${thread.projectId}`,
+          );
+          const owner = pinWorkspaceKey(thread, memberships ?? [], name);
+          return owner === currentWorkspace.key
+            ? thread
+            : { ...thread, pinnedAt: null, pinOrderKey: null };
+        });
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
-      ? threads
-      : threads.map((thread) =>
+      ? workspaceThreads
+      : workspaceThreads.map((thread) =>
           promotingDraftThreadKeys.includes(threadShellKey(thread))
             ? asLaunchingThread(thread)
             : thread,
@@ -1883,6 +1921,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     workingThreads,
     snoozedThreads,
     settledThreads,
+    ceoThreads,
     needsYouThreads,
     openHiddenThreads,
     hiddenThreadKeys,
@@ -2873,7 +2912,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const canShowEmptyState =
     showThreadList &&
     draftIds.length === 0 &&
-    needsYouThreads.length + openHiddenThreads.length === 0 &&
+    needsYouThreads.length + ceoThreads.length + openHiddenThreads.length === 0 &&
     !hasProjectFolders &&
     pinnedThreads.length + activeThreads.length + workingThreads.length + snoozedThreads.length ===
       0 &&
@@ -2990,6 +3029,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Only order, section, or draft changes need layout reads and motion.
   const listMotionLayoutKey = [
     openHiddenThreads.map(threadShellKey).join("\n"),
+    ceoThreads.map(threadShellKey).join("\n"),
     needsYouThreads.map(threadShellKey).join("\n"),
     sidebarListItemsKey,
     projectFolders
@@ -3781,6 +3821,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 id: "rail-pin" as const,
                 label: isRailPinned ? gt`Unpin from rail` : gt`Pin to rail`,
               },
+              {
+                id: "ceo" as const,
+                label: isCeoThread(thread) ? gt`Remove CEO mark` : gt`Mark as CEO`,
+                disabled: !readEnvironmentScope(
+                  threadRef.environmentId,
+                  AuthOrchestrationOperateScope,
+                ),
+              },
               ...(workspacesState.workspaces.length > 0
                 ? [
                     {
@@ -3878,6 +3926,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
         if (clicked.value === "show-group") {
           chooseThreadGroup(thread);
+          return;
+        }
+        if (clicked.value === "ceo") {
+          const result = await setThreadTag({
+            environmentId: threadRef.environmentId,
+            input: {
+              threadId: threadRef.threadId,
+              tag: CEO_THREAD_TAG,
+              tagged: !isCeoThread(thread),
+            },
+          });
+          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+            toastManager.add(
+              stackedThreadToast({
+                type: "error",
+                title: gt`Failed to change the CEO mark`,
+                description:
+                  thrownErrorMessage(squashAtomCommandFailure(result), messages) ??
+                  gt`An error occurred.`,
+              }),
+            );
+          }
           return;
         }
         if (
@@ -4697,6 +4767,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               true,
                             ),
                           ),
+                          ...ceoThreads.map((thread) =>
+                            renderThreadRow(thread, "active", undefined, true),
+                          ),
                           ...(needsYouThreads.length === 0
                             ? []
                             : [
@@ -4709,7 +4782,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   renderThreadRow(thread, "active", undefined, true),
                                 ),
                               ]),
-                          ...(openHiddenThreads.length + needsYouThreads.length === 0
+                          ...(openHiddenThreads.length +
+                            ceoThreads.length +
+                            needsYouThreads.length ===
+                          0
                             ? []
                             : [<SidebarNeedsYouEnd key="needs-you-end" />]),
                           isNamingSection && listsTasks ? (

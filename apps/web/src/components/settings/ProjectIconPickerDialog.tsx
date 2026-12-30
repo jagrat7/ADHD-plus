@@ -94,7 +94,7 @@ function IconGrid({
   onSelect,
 }: {
   readonly names: ReadonlyArray<string>;
-  readonly selected: string;
+  readonly selected: string | null;
   readonly colorClassName: string;
   readonly onSelect: (name: string) => void;
 }) {
@@ -119,23 +119,24 @@ function IconGrid({
   );
 }
 
-function LucideIconPane({
-  draft,
+export function LucideIconPane({
+  selected,
   savedIcon,
-  onDraftChange,
+  color,
+  onSelect,
 }: {
-  readonly draft: ProjectIconDraft;
+  readonly selected: string | null;
   readonly savedIcon: string | null;
-  readonly onDraftChange: (draft: ProjectIconDraft) => void;
+  readonly color: ProjectIconColor;
+  readonly onSelect: (name: string) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const [query, setQuery] = useState("");
   const matches = filterProjectIconNames(query);
-  const colorClassName = projectIconColorClassName(draft.color);
-  const select = (iconName: string) => onDraftChange({ ...draft, iconName });
+  const colorClassName = projectIconColorClassName(color);
   // A saved or picked icon outside the sections stays visible at the top.
-  const current = [...new Set([draft.iconName, savedIcon])].filter(
+  const current = [...new Set([selected, savedIcon])].filter(
     (name): name is string => name !== null && !matches.includes(name),
   );
 
@@ -172,9 +173,9 @@ function LucideIconPane({
               matches.length > 0 ? (
                 <IconGrid
                   names={matches}
-                  selected={draft.iconName}
+                  selected={selected}
                   colorClassName={colorClassName}
-                  onSelect={select}
+                  onSelect={onSelect}
                 />
               ) : (
                 <p className="py-10 text-center text-sm text-muted-foreground">
@@ -190,9 +191,9 @@ function LucideIconPane({
                     </PickerSectionLabel>
                     <IconGrid
                       names={current}
-                      selected={draft.iconName}
+                      selected={selected}
                       colorClassName={colorClassName}
-                      onSelect={select}
+                      onSelect={onSelect}
                     />
                   </section>
                 ) : null}
@@ -201,9 +202,9 @@ function LucideIconPane({
                     <PickerSectionLabel>{m(category.label)}</PickerSectionLabel>
                     <IconGrid
                       names={category.icons}
-                      selected={draft.iconName}
+                      selected={selected}
                       colorClassName={colorClassName}
-                      onSelect={select}
+                      onSelect={onSelect}
                     />
                   </section>
                 ))}
@@ -390,7 +391,12 @@ export function ProjectIconPicker({
       ) : null}
 
       {draft.mode === "lucide" ? (
-        <LucideIconPane draft={draft} savedIcon={savedIcon} onDraftChange={onDraftChange} />
+        <LucideIconPane
+          selected={draft.iconName}
+          savedIcon={savedIcon}
+          color={draft.color}
+          onSelect={(iconName) => onDraftChange({ ...draft, iconName })}
+        />
       ) : draft.mode === "emoji" ? (
         <EmojiPane
           draft={draft}

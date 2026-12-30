@@ -1,3 +1,4 @@
+import { isCeoThread } from "@t3tools/client-runtime/ceo-threads";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -50,6 +51,7 @@ import {
   CircleDashedIcon,
   CircleDotDashedIcon,
   ClockIcon,
+  CrownIcon,
   FolderGit2Icon,
   GitBranchIcon,
   PinIcon,
@@ -316,6 +318,18 @@ export function SidebarProviderStack(props: {
       {current}
     </span>
   );
+}
+
+/** Sits in the title, so it wraps and truncates with it. The shimmer over a new title has no room for it. */
+function CeoMark({ thread }: { thread: SidebarThreadSummary }) {
+  const gt = useGT();
+  return isCeoThread(thread) && thread.titleRegeneration == null ? (
+    <CrownIcon
+      role="img"
+      aria-label={gt`CEO thread`}
+      className="mr-1.5 inline size-3.5 align-[-0.125em] text-warning"
+    />
+  ) : null;
 }
 
 function SidebarThreadTooltip({
@@ -1458,6 +1472,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       )}
       dir={textDirection(thread.title)}
     >
+      <CeoMark thread={thread} />
       {thread.title}
       {isRegeneratingTitle ? (
         <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
@@ -2654,6 +2669,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
               )}
               dir={textDirection(thread.title)}
             >
+              <CeoMark thread={thread} />
               {thread.title}
               {isRegeneratingTitle ? (
                 <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
