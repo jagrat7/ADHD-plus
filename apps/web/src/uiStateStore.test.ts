@@ -17,6 +17,7 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     projectExpandedById: {},
     projectOrder: [],
     sidebarProjectScopeKeys: [],
+    sidebarWorkspace: null,
     sidebarExcludedEnvironmentIds: [],
     threadLastVisitedAtById: {},
     defaultAdvertisedEndpointKey: null,
@@ -91,6 +92,7 @@ describe("parsePersistedState", () => {
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
+      sidebarWorkspace: null,
       sidebarExcludedEnvironmentIds: ["studio", "offline-host"],
       pullRequestMergeMethod: "merge",
     });
@@ -184,7 +186,17 @@ describe("uiStateStore persistence", () => {
     (await load(tabB)).getState().setSidebarProjectScopeKeys(["project-b"]);
     tabB.dispatchEvent(new Event("beforeunload"));
 
-    expect((await load(tabB)).getState().sidebarProjectScopeKeys).toEqual(["project-b"]);
+    const wallpapers = { name: "Wallpapers", projects: ["wallpaperX"], groupId: null };
+    (await load(tabB)).getState().setSidebarWorkspace(wallpapers);
+    tabB.dispatchEvent(new Event("beforeunload"));
+
+    expect((await load(tabB)).getState()).toMatchObject({
+      sidebarProjectScopeKeys: [],
+      sidebarWorkspace: wallpapers,
+    });
+    // A new launch starts from the filter chosen last.
+    expect((await load(openTab())).getState().sidebarWorkspace).toEqual(wallpapers);
+    expect((await load(tabA)).getState().sidebarWorkspace).toBeNull();
     expect((await load(tabA)).getState().sidebarProjectScopeKeys).toEqual(["project-a"]);
   });
 
@@ -216,6 +228,7 @@ describe("uiStateStore persistence", () => {
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
+      sidebarWorkspace: null,
       sidebarProjectScopeKey: null,
       sidebarExcludedEnvironmentIds: ["studio"],
       pullRequestMergeMethod: "merge",

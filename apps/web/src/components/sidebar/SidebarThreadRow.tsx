@@ -891,6 +891,12 @@ type SidebarThreadRowProps = {
   activeGroup?: boolean | undefined;
   /** Outline rows: the group's color, drawn behind the row. */
   groupTint?: ProjectIconColor | undefined;
+  /** A row from outside the current filter names its workspace, or with "" its project. */
+  tag?: string | undefined;
+  /** The label above the row names its group. */
+  underTaskLabel?: boolean | undefined;
+  /** Narrows the list to the thread's group. */
+  onChooseGroup?: ((thread: SidebarThreadSummary) => void) | undefined;
   layout: SidebarRowLayout;
   navigationParent?: string | undefined;
   /** Read by the list motion, which fades a row that moves into or out of Working. */
@@ -1304,7 +1310,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   // A thread dragged on its own can land in another group, so it drops its tint.
   const groupTint =
-    variant === "outline" && props.dragInGroup == null ? props.groupTint : undefined;
+    props.dragInGroup == null && !props.sortable?.isDragging ? props.groupTint : undefined;
   const rowSurfaceClassName = cn(
     "group/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
     variantAction === "unsettle" &&
@@ -1364,10 +1370,29 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       </span>
     ) : null;
 
+  const groupName = props.underTaskLabel ? undefined : thread.group?.name;
+  const tag = props.tag === "" ? props.projectDisplayName : props.tag;
+  // The tag takes the project name's place: the line has no room for both, and the icon tells the
+  // project.
+  const shownProjectName = tag ? null : props.projectDisplayName;
+  // Not a tab stop: the row is a button, and the rail and the row's menu reach groups by keyboard.
+  const groupNameProps = props.onChooseGroup
+    ? {
+        title: gt`Show only this group`,
+        className: "cursor-pointer hover:text-sidebar-foreground hover:underline",
+        onClick: (event: ReactMouseEvent) => {
+          event.stopPropagation();
+          props.onChooseGroup?.(thread);
+        },
+        onDoubleClick: (event: ReactMouseEvent) => event.stopPropagation(),
+      }
+    : null;
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
     statusLabel: pendingSync ? gt`Pending` : (topStatus?.label ?? null),
-    projectDisplayName: props.projectDisplayName,
+    projectDisplayName: [props.tag, props.projectDisplayName, groupName]
+      .filter(Boolean)
+      .join(" · "),
     isActive: props.isActive,
   });
 
@@ -1666,15 +1691,43 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "projectIcon":
         return projectFavicon;
       case "projectName":
-        return props.projectDisplayName ? (
+        return shownProjectName && groupName ? (
+          // The group gives way first, down to a few letters, so the project stays readable.
+          <span
+            className={cn(
+              "flex font-normal text-secondary-label text-xs",
+              sidebarRowItemFlexClassName(token, titleStretches),
+            )}
+          >
+            <span className="min-w-0 truncate" dir={textDirection(shownProjectName)}>
+              {shownProjectName}
+            </span>
+            <span className="shrink-0 whitespace-pre"> · </span>
+            <span
+              {...groupNameProps}
+              className={cn("min-w-8 shrink-[9999] truncate", groupNameProps?.className)}
+              dir={textDirection(groupName)}
+            >
+              {groupName}
+            </span>
+          </span>
+        ) : shownProjectName || groupName ? (
           <span
             className={cn(
               "truncate font-normal text-secondary-label text-xs",
               sidebarRowItemFlexClassName(token, titleStretches),
+              !shownProjectName && groupNameProps?.className,
             )}
-            dir={textDirection(props.projectDisplayName)}
+            {...(shownProjectName || !groupNameProps
+              ? {}
+              : {
+                  title: groupNameProps.title,
+                  onClick: groupNameProps.onClick,
+                  onDoubleClick: groupNameProps.onDoubleClick,
+                })}
+            dir={textDirection((shownProjectName || groupName)!)}
           >
-            {props.projectDisplayName}
+            {shownProjectName || (tag ? `· ${groupName}` : groupName)}
           </span>
         ) : null;
       case "environment":
@@ -2024,6 +2077,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ) : multiline ? (
               titleLineItems
             ) : null}
+            {groupName && variant === "slim" ? (
+              <span
+                className="max-w-[30%] min-w-0 shrink-0 truncate text-xs font-normal text-secondary-label"
+                dir={textDirection(groupName)}
+              >
+                {groupName}
+              </span>
+            ) : null}
             {pinIndicator}
             {hostPressureIcon}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
@@ -2190,9 +2251,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       // The hints are the rendered heights inside py-0.5. Revealing the open thread measures rows
       // that have not rendered yet, so a hint off by a pixel lands it a pixel short per row above.
       className={cn(
-        "list-none py-0.5 [content-visibility:auto]",
+        "list-none py-0.5",
+        // Its containment would clip a tint off the gap above the row, so a tinted row's surface
+        // takes it instead.
+        !groupTint && "[content-visibility:auto]",
         sortable?.isDragging && "relative z-20",
         props.dragInGroup && "ps-5",
+        groupTint &&
+          cn(
+            "relative isolate before:absolute before:inset-x-0 before:-top-px before:bottom-0 before:-z-10",
+            props.lastInGroup && "before:rounded-b-md",
+            projectIconTintClassName(groupTint),
+          ),
       )}
       style={{ ...sortableRootProps.style, containIntrinsicSize: `auto ${cardHeight}` }}
     >
@@ -2210,7 +2280,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             aria-current={accessibility.current}
             data-testid="sidebar-row-card"
             aria-busy={isRegeneratingTitle || undefined}
-            className={rowSurfaceClassName}
+            className={cn(rowSurfaceClassName, groupTint && "[content-visibility:auto]")}
+            style={groupTint && { containIntrinsicSize: `auto ${cardHeight}` }}
             onClick={handleClick}
             onPointerEnter={intentPrefetch.onPointerEnter}
             onPointerLeave={intentPrefetch.onPointerLeave}
@@ -2246,6 +2317,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             >
               {draftIndicator}
               {renderLine("top", topTokens.slice(0, leadingTopTokens))}
+              {tag ? (
+                <span
+                  className="max-w-[60%] shrink-0 truncate text-xs font-medium text-sidebar-foreground"
+                  dir={textDirection(tag)}
+                >
+                  {tag}
+                </span>
+              ) : null}
               {/* Left of the status slot, the pin would slide when hover swaps the
                   label for the wider row controls. */}
               {pinIndicator}

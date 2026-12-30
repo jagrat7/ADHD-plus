@@ -110,6 +110,35 @@ export function SidebarDragBoundary(props: {
   );
 }
 
+/** Above the regular list, whose drags never reach it, so unlike a marker it is not sortable. */
+export function SidebarNeedsYouHeader(props: { label: string; count: number }) {
+  return (
+    <li
+      data-thread-selection-safe
+      data-testid="sidebar-needs-you-header"
+      className="mx-0.5 h-8 list-none"
+    >
+      <CollapsibleSectionHeader
+        tone="emphasized"
+        accessory={<span className="font-normal tabular-nums">{props.count}</span>}
+      >
+        {props.label}
+      </CollapsibleSectionHeader>
+    </li>
+  );
+}
+
+/** The regular list has no heading of its own, so this shows where it starts. */
+export function SidebarNeedsYouEnd() {
+  return (
+    <li
+      aria-hidden
+      data-thread-selection-safe
+      className="mx-2.5 mt-1 mb-1.5 h-px shrink-0 list-none bg-sidebar-border/50"
+    />
+  );
+}
+
 export function SidebarSectionHeader(props: {
   marker: "working-header" | "snoozed-header" | "settled-header";
   label: string;

@@ -152,7 +152,10 @@ export function projectIconTintClassName(color: ProjectIconColor): string {
   return PROJECT_ICON_TINT_CLASSES[color];
 }
 
-/** The color behind a group, or undefined for no icon or an emoji, which have no color. */
+export function projectIconSwatchClassName(color: ProjectIconColor): string {
+  return PROJECT_ICON_COLORS.find((option) => option.value === color)?.swatchClassName ?? "";
+}
+
 export function groupIconColor(
   icon: ProjectIconOverride | undefined,
 ): ProjectIconColor | undefined {

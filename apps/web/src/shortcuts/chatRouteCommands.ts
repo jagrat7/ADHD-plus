@@ -1,4 +1,5 @@
 import { AuthPreviewOperateScope } from "@t3tools/contracts/auth";
+import { resolveWorkspaceFilter } from "@t3tools/client-runtime/state/sidebar-workspaces";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { AnyRouter } from "@tanstack/react-router";
@@ -44,6 +45,7 @@ import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../termina
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { resolveThreadRouteTarget } from "../threadRoutes";
 import { useUiStateStore } from "../uiStateStore";
+import { readSidebarWorkspaces } from "../state/workspaces";
 import { type CommandHandler, registerCommands } from "./dispatcher";
 
 const CHAT_ROUTE_ID = "/_chat";
@@ -159,18 +161,32 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         void scratch.startScratchThread(environmentId);
       },
       "chat.new": (event) => {
-        const { sidebarExcludedEnvironmentIds, sidebarProjectScopeKeys } =
+        const { sidebarExcludedEnvironmentIds, sidebarProjectScopeKeys, sidebarWorkspace } =
           useUiStateStore.getState();
         const excludedEnvironmentIds = new Set(sidebarExcludedEnvironmentIds);
         const groups = readProjectGroups(excludedEnvironmentIds);
         const settings = getClientSettings();
-        const scopeKeys = resolveSidebarProjectScopeKeys({
-          groups,
-          keys: sidebarProjectScopeKeys,
-          settings: selectProjectGroupingSettings(settings),
-        });
         const { activeThread, activeDraftThread } = readThreadContext();
         const visibleGroups = pickableProjectGroups(groups);
+        const workspaceFilter =
+          sidebarWorkspace === null
+            ? null
+            : resolveWorkspaceFilter({
+                chosen: sidebarWorkspace,
+                state: readSidebarWorkspaces(),
+                projectsLoaded: true,
+                groups: visibleGroups,
+              });
+        const workspaceGroups =
+          workspaceFilter === null || workspaceFilter.projectKeys === null
+            ? visibleGroups
+            : workspaceFilter.projectGroups;
+        const scopeKeys = resolveSidebarProjectScopeKeys({
+          groups: workspaceGroups,
+          keys: sidebarProjectScopeKeys,
+          settings: selectProjectGroupingSettings(settings),
+          canClearMissingScope: true,
+        });
         const hasEnvironmentFilter = excludedEnvironmentIds.size > 0;
         const scopedProjectRef = resolveScopedNewThreadProjectRef({
           shiftKey: false,
@@ -179,7 +195,9 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
               ? visibleGroups
               : settings.boringSidebarEnabled
                 ? []
-                : visibleGroups.filter((group) => scopeKeys.includes(group.projectKey)),
+                : scopeKeys.length > 0
+                  ? workspaceGroups.filter((group) => scopeKeys.includes(group.projectKey))
+                  : (workspaceFilter?.projectGroups ?? []),
           viewed: activeThread ?? activeDraftThread,
         });
         if (scopedProjectRef) {

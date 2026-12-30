@@ -34,6 +34,29 @@ export function threadGroups<T extends Grouped>(threads: readonly T[]) {
   return groups;
 }
 
+// Copies stay the same object while the thread does, so sorts that cache by thread keep working.
+const ungroupedCopies = new WeakMap<object, object>();
+
+/** Runs a sort that keeps groups together as if no thread were in a group. */
+export function ungroupedThreads<T extends Grouped & object>(
+  threads: readonly T[],
+  sort: (ungrouped: readonly T[]) => readonly T[],
+): readonly T[] {
+  if (!threads.some((thread) => thread.group)) return sort(threads);
+  const originals = new Map<T, T>();
+  const flat = threads.map((thread) => {
+    if (!thread.group) return thread;
+    let copy = ungroupedCopies.get(thread) as T | undefined;
+    if (copy === undefined) {
+      copy = { ...thread, group: null };
+      ungroupedCopies.set(thread, copy);
+    }
+    originals.set(copy, thread);
+    return copy;
+  });
+  return sort(flat).map((thread) => originals.get(thread) ?? thread);
+}
+
 // Each block takes its highest member's position in the shelf order. With `groupsFirst`, the
 // blocks keep that order but list before every ungrouped thread. Pinned keeps the order of its
 // pins, and Settled the order it pages in, so neither asks for it.

@@ -428,7 +428,10 @@ export function resolveSidebarDropTarget(
             after: joins
               ? inGroup(after, group)
                 ? sidebarListItemId(after!)
-                : null
+                : // The first thread of an empty section holds the section's place.
+                  before?.kind === "group"
+                  ? lead(at + block.length, 1)
+                  : null
               : lead(at + block.length, 1),
           },
         }
