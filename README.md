@@ -2,6 +2,10 @@
 
 A custom, workspace-first interface for the [T3 Code](https://t3.codes) desktop app. Your threads, agents, projects and settings stay as they are. ADHD+ changes the way the web frontend organizes and presents them.
 
+<p align="center">
+  <img src="./docs/adhd-confused.webp" width="620" alt="A confused person with spinning eyes and a question mark" />
+</p>
+
 ADHD+ is unofficial. It is based on T3 Code's source code, but it is not affiliated with, endorsed by or maintained by T3 Tools, Inc.
 
 ## What is different
