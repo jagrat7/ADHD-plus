@@ -710,6 +710,9 @@ export interface SetThreadTagInput extends ThreadCommandInput {
 export const setThreadTag = Effect.fn("EnvironmentCommands.setThreadTag")(function* (
   input: SetThreadTagInput,
 ) {
+  if (input.tag === CEO_THREAD_TAG && input.tagged) {
+    yield* setThreadAutoSettle({ threadId: input.threadId, enabled: false });
+  }
   return yield* dispatch({
     type: "thread.tag.set",
     commandId: yield* allocateCommandId(input),

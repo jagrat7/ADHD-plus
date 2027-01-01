@@ -285,6 +285,7 @@ describe("V2 environment commands", () => {
           }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
           expect(commands).toMatchObject([
             { type: "message.dispatch" },
+            ...(tags === undefined ? [{ type: "thread.auto-settle.set", enabled: false }] : []),
             { type: "thread.tag.set", tag: "ceo", tagged: tags === undefined },
           ]);
         }

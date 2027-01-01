@@ -1,3 +1,4 @@
+import { isCeoThread } from "@t3tools/client-runtime/ceo-threads";
 import {
   joinableGroups,
   openThreadGroupDialog,
@@ -138,7 +139,8 @@ export function useThreadActionMenu(input: {
     const configLoaded = readEnvironmentServerConfigLoaded(threadRef.environmentId);
     const supports = {
       settlement: configLoaded,
-      autoSettleOptOut: readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
+      autoSettleOptOut:
+        !isCeoThread(thread) && readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
       snooze: configLoaded,
       pinning: configLoaded,
       titleRegeneration: configLoaded,

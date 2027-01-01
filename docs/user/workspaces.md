@@ -20,7 +20,7 @@ To look at one project, use the project filter beside **Search**. It lists the c
 
 ## CEO threads
 
-A thread where you use the `$ceo` skill gets a crown and stays first: at the top of its section, or at the top of its workspace when it's in no section. Using the skill there again removes the crown. To change it by hand, right-click the thread and choose **Mark as CEO** or **Remove CEO mark**. Settled and snoozed CEO threads move out of the way like any other.
+A thread where you use the `$ceo` skill gets a crown and stays first: at the top of its section, or at the top of its workspace when it's in no section. Using the skill there again removes the crown. To change it by hand, right-click the thread and choose **Mark as CEO** or **Remove CEO mark**. CEO threads have automatic settlement turned off, including after a merge. You can still settle or snooze them by hand. Removing the crown leaves automatic settlement off until you turn it back on in the thread menu.
 
 ## Notifications
 

@@ -192,6 +192,7 @@ import {
   useServerConfigEnvironmentIds,
   useQuietThreadShells,
   readEnvironmentThreadGroupsEnabled,
+  readEnvironmentSupportsAutoSettleOptOut,
 } from "../state/entities";
 import { usePagePanelRef } from "../state/pagePanel";
 import { environmentPresentations } from "../state/presentation";
@@ -1687,6 +1688,33 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const showRecentSearches = searchFocused && !isSearchingThreads && recentSearches.length > 0;
   const showThreadList = !isSearchingThreads && !showRecentSearches;
   const allThreads = useQuietThreadShells(isSearchingThreads);
+  const protectCeo = useOrchestrationCommand(threadEnvironment.setAutoSettle);
+  const protectionAttempts = useRef(new Map<string, number>());
+  const configuredEnvironments = useServerConfigEnvironmentIds();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Sync older CEO marks with the server's automatic settlement opt-out.
+  useEffect(() => {
+    for (const thread of allThreads) {
+      if (
+        !isCeoThread(thread) ||
+        thread.autoSettleDisabledAt != null ||
+        thread.archivedAt != null ||
+        thread.settledOverride === "settled" ||
+        !configuredEnvironments.has(thread.environmentId) ||
+        !readEnvironmentSupportsAutoSettleOptOut(thread.environmentId) ||
+        !canOperateThreads([thread])
+      )
+        continue;
+      const key = threadShellKey(thread);
+      const attempts = protectionAttempts.current;
+      // A failed optimistic update also refreshes the shells. Avoid a retry loop while offline.
+      if (Date.now() - (attempts.get(key) ?? 0) < 60_000) continue;
+      attempts.set(key, Date.now());
+      void protectCeo({
+        environmentId: thread.environmentId,
+        input: { threadId: thread.id, enabled: false },
+      });
+    }
+  }, [allThreads, protectCeo, configuredEnvironments]);
   const threads =
     excludedEnvironmentIds.size === 0
       ? allThreads
