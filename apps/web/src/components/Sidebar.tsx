@@ -8,7 +8,11 @@ import {
   ThreadGroup as ThreadGroupSchema,
   type ThreadGroup,
 } from "@t3tools/contracts/orchestrationV2";
-import { adjacentGroupMembers } from "@t3tools/client-runtime/state/thread-groups";
+import {
+  adjacentGroupMembers,
+  pinnedThreadsByGroup,
+  threadGroupDestinations,
+} from "@t3tools/client-runtime/state/thread-groups";
 import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ContextMenuSource } from "@t3tools/contracts/ipc";
 import {
@@ -1981,47 +1985,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
 
   const setThreadGroups = useSetThreadGroups();
-  const openSectionMenu = async (
-    group: ThreadGroup,
-    member: EnvironmentThreadShell | undefined,
-    position: { x: number; y: number },
-    source: ContextMenuSource,
-  ) => {
-    const api = readLocalApi();
-    if (!api) return;
-    const members = threads.filter(
-      (thread) => thread.archivedAt === null && thread.group?.id === group.id,
-    );
-    const project = member
-      ? scopeProjectRef(member.environmentId, member.projectId)
-      : scopeGroups.find((candidate) => !candidate.isScratch)?.memberProjectRefs[0];
-    const clicked = await settlePromise(() =>
-      api.contextMenu.show(
-        [
-          ...(project ? [{ id: "new-thread", label: gt`New thread` }] : []),
-          ...(member ? [{ id: "show", label: gt`Show only this group` }] : []),
-          ...(members.length > 0
-            ? [{ id: "rename", label: gt`Rename…`, separatorBefore: true }]
-            : []),
-          { id: "remove", label: gt`Remove section`, icon: "ungroup" },
-        ],
-        position,
-        source,
-      ),
-    );
-    if (clicked._tag === "Failure") return;
-    if (clicked.value === "new-thread" && project) {
-      if (isMobile) setOpenMobile(false);
-      addSectionHere(group, project);
-      void handleNewThread(readNewThreadProjectRef(project), { group });
-    } else if (clicked.value === "show" && member) chooseThreadGroup(member);
-    else if (clicked.value === "rename")
-      openThreadGroupDialog({ kind: "rename", group, threads: members });
-    else if (clicked.value === "remove") {
-      setOwnSections((current) => current.filter((section) => section.group.id !== group.id));
-      if (members.length > 0) openThreadGroupDialog({ kind: "dissolve", group, threads: members });
-    }
-  };
   // Ranked across environments as the palette ranks them, so one
   // environment's list does not sit above another's better matches; rows
   // lock in place once multi-environment responses settle or the user navigates.
@@ -3391,6 +3354,196 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }
   };
 
+  const unpinGroup = (group: ThreadGroup) => {
+    const pinned = pinnedThreadsByGroup(threads).get(group.id) ?? [];
+    if (!checkThreadOperations(pinned, undefined, messages)) return;
+    const confirmation = requestThreadGroupUnpinConfirmation(group.name);
+    for (const thread of pinned)
+      attemptUnpin(scopeThreadRef(thread.environmentId, thread.id), confirmation);
+  };
+  const openSectionMenu = async (
+    group: ThreadGroup,
+    position: { x: number; y: number },
+    source: ContextMenuSource,
+  ) => {
+    const api = readLocalApi();
+    if (!api) return;
+    const members = threads.filter(
+      (thread) => thread.archivedAt === null && thread.group?.id === group.id,
+    );
+    // Needs you and Working take threads out of the section, but they are still in the group.
+    const open = [
+      ...activeThreads,
+      ...workingThreads,
+      ...needsYouThreads.filter((thread) => isThreadInScope(thread, scopedProjectKeys, placement)),
+    ].filter((thread) => thread.group?.id === group.id);
+    const unpinned = open.filter((thread) => thread.pinnedAt == null);
+    const pinned = pinnedThreadsByGroup(threads).get(group.id) ?? [];
+    const emptySectionProject = (scopedProjectKeys ? scopedProjectGroups : scopeGroups).find(
+      (candidate) => !candidate.isScratch,
+    )?.memberProjectRefs[0];
+    const destinations =
+      members.length === 0
+        ? emptySectionProject
+          ? [{ projectRef: emptySectionProject, projectLabel: "", environmentLabel: null }]
+          : []
+        : threadGroupDestinations({
+            members,
+            projectLabel: ({ environmentId, projectId }) => {
+              const key = `${environmentId}:${projectId}` as const;
+              const project = projectByKey.get(key);
+              return (!scopedProjectKeys || scopedProjectKeys.has(key)) &&
+                project &&
+                project.archivedAt == null &&
+                connectedEnvironmentIds.includes(environmentId) &&
+                readEnvironmentThreadGroupsEnabled(environmentId) &&
+                readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+                ? (projectDisplayNameByKey.get(key) ?? project.title)
+                : null;
+            },
+            environmentLabel: (environmentId) => environmentLabelById.get(environmentId) ?? null,
+          });
+    const now = new Date();
+    const presets = open[0]
+      ? resolveSnoozePresets(now, timestampFormat, open[0].environmentId, messages)
+      : [];
+    const canPin = (targets: readonly EnvironmentThreadShell[]) =>
+      targets.every((thread) => serverConfigs.has(thread.environmentId)) &&
+      canOperateThreads(targets);
+    const canTriage = open.length > 0 && canOperateThreads(open, true);
+    const canEdit = members.length > 0 && canOperateThreads(members);
+    const clicked = await settlePromise(() =>
+      api.contextMenu.show(
+        [
+          {
+            id: "new-thread",
+            label: gt`New thread in group`,
+            icon: "message-square-plus",
+            disabled: destinations.length === 0,
+            ...(destinations.length > 1
+              ? {
+                  children: destinations.map((destination, index) => ({
+                    id: `new-thread:${index}`,
+                    label: destination.projectLabel,
+                    ...(destination.environmentLabel
+                      ? { detail: destination.environmentLabel }
+                      : {}),
+                  })),
+                }
+              : {}),
+          },
+          ...(members.length > 0 ? [{ id: "show", label: gt`Show only this group` }] : []),
+          ...(unpinned.length > 0 || pinned.length === 0
+            ? [
+                {
+                  id: "pin",
+                  label: gt`Pin group`,
+                  icon: "pin",
+                  separatorBefore: true,
+                  disabled: unpinned.length === 0 || !canPin(unpinned),
+                },
+              ]
+            : []),
+          ...(pinned.length > 0
+            ? [
+                {
+                  id: "unpin",
+                  label: gt`Unpin group`,
+                  icon: "pin-off",
+                  separatorBefore: unpinned.length === 0,
+                  disabled: !canPin(pinned),
+                },
+              ]
+            : []),
+          { id: "settle", label: gt`Settle group`, icon: "circle-check", disabled: !canTriage },
+          {
+            id: "snooze",
+            label: gt`Snooze group`,
+            icon: "clock",
+            disabled:
+              !canTriage || !open.every((thread) => canSnooze(thread, { now: now.toISOString() })),
+            children: [
+              ...presets.map((preset) => ({
+                id: `snooze:${preset.id}`,
+                label: preset.label,
+                detail: preset.whenLabel,
+              })),
+              {
+                id: "snooze:custom",
+                label: gt`Custom…`,
+                separatorBefore: presets.length > 0,
+              },
+            ],
+          },
+          {
+            id: "rename",
+            label: gt`Edit group`,
+            icon: "pencil",
+            separatorBefore: true,
+            disabled: !canEdit,
+          },
+          members.length > 0
+            ? { id: "remove", label: gt`Ungroup threads`, icon: "ungroup", disabled: !canEdit }
+            : { id: "remove", label: gt`Remove section`, icon: "ungroup" },
+        ],
+        position,
+        source,
+      ),
+    );
+    if (clicked._tag === "Failure" || clicked.value === null) return;
+    if (clicked.value.startsWith("new-thread")) {
+      const destination = destinations[Number(clicked.value.split(":")[1] ?? 0)];
+      if (!destination) return;
+      if (isMobile) setOpenMobile(false);
+      addSectionHere(group, destination.projectRef);
+      void handleNewThread(
+        members.length > 0 || scopedProjectKeys
+          ? destination.projectRef
+          : readNewThreadProjectRef(destination.projectRef),
+        { group },
+      );
+      return;
+    }
+    if (clicked.value.startsWith("snooze:")) {
+      const preset =
+        clicked.value === "snooze:custom"
+          ? await requestCustomSnooze()
+          : pickSnoozePreset(
+              presets,
+              clicked.value.slice("snooze:".length),
+              timestampFormat,
+              open[0]!.environmentId,
+              messages,
+            );
+      if (preset) await snoozeThreads(open, preset);
+      return;
+    }
+    switch (clicked.value) {
+      case "show":
+        chooseThreadGroup(members[0]!);
+        return;
+      case "pin":
+        if (!checkThreadOperations(unpinned, undefined, messages)) return;
+        // Each pin goes to the top of Pinned, so pin the last thread first.
+        for (const thread of unpinned.toReversed())
+          attemptPin(scopeThreadRef(thread.environmentId, thread.id));
+        return;
+      case "unpin":
+        unpinGroup(group);
+        return;
+      case "settle":
+        if (checkThreadOperations(open, true, messages)) settleThreads(open.map(threadShellKey));
+        return;
+      case "rename":
+        openThreadGroupDialog({ kind: "rename", group, threads: members });
+        return;
+      case "remove":
+        setOwnSections((current) => current.filter((section) => section.group.id !== group.id));
+        if (members.length > 0)
+          openThreadGroupDialog({ kind: "dissolve", group, threads: members });
+    }
+  };
+
   const handleMultiSelectContextMenu = useStableCallback(
     async (position: { x: number; y: number }, source: ContextMenuSource) => {
       const api = readLocalApi();
@@ -3801,6 +3954,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           thread.environmentId,
           messages,
         );
+        // Pinned, Snoozed and Settled have no section headings, so their rows act for the group.
+        const groupAction = isSettled
+          ? { label: gt`Reopen group`, targets: settledThreads, run: attemptUnsettle }
+          : isSnoozed
+            ? { label: gt`Wake group`, targets: snoozedThreads, run: attemptUnsnooze }
+            : isPinned
+              ? { label: gt`Unpin group`, targets: threads.filter((t) => t.pinnedAt != null) }
+              : null;
+        const groupTargets = thread.group
+          ? (groupAction?.targets.filter((t) => t.group?.id === thread.group?.id) ?? [])
+          : [];
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
         const clicked = await settlePromise(() =>
@@ -3808,6 +3972,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             [
               ...(thread.group
                 ? [{ id: "show-group" as const, label: gt`Show only this group` }]
+                : []),
+              ...(groupAction && groupTargets.length > 1
+                ? [
+                    {
+                      id: "restore-group" as const,
+                      label: groupAction.label,
+                      disabled: !canOperateThreads(groupTargets, groupAction.run !== undefined),
+                    },
+                  ]
                 : []),
               ...(currentWorkspace && isThreadInScope(thread, scopedProjectKeys, placement)
                 ? [
@@ -3926,6 +4099,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
         if (clicked.value === "show-group") {
           chooseThreadGroup(thread);
+          return;
+        }
+        if (clicked.value === "restore-group") {
+          if (!groupAction?.run) {
+            if (thread.group) unpinGroup(thread.group);
+          } else if (checkThreadOperations(groupTargets, true, messages)) {
+            for (const target of groupTargets)
+              groupAction.run(scopeThreadRef(target.environmentId, target.id));
+          }
           return;
         }
         if (clicked.value === "ceo") {
@@ -4815,10 +4997,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         let labelledTasks = false;
                         for (const [index, item] of sidebarListItems.entries()) {
                           if (item.kind === "group") {
-                            const members = activeThreads.filter(
-                              (thread) => thread.group?.id === item.group,
-                            );
-                            const member = members[0];
                             const own = shownSections.find(({ group }) => group.id === item.group);
                             const task = taskById.get(item.group) ?? own?.group;
                             if (projectFolders !== null || !task) continue;
@@ -4831,7 +5009,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 isCollapsed={collapsedTaskIds.includes(item.group)}
                                 onToggle={() => toggleTask(item.group)}
                                 onContextMenu={(position, source) =>
-                                  void openSectionMenu(task, member, position, source)
+                                  void openSectionMenu(task, position, source)
                                 }
                               />,
                             );
