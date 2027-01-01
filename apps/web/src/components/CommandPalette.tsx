@@ -253,7 +253,7 @@ import {
   selectCommandPaletteClientSettings,
   useEnvironmentLookups,
   useProjectLookups,
-  useSortedProjectGroups,
+  useNewThreadProjectGroups,
 } from "./CommandPaletteLookups";
 import {
   buildNewThreadInProjectItems,
@@ -299,7 +299,6 @@ import { Button } from "./ui/button";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { suggestAppAccessForRemote } from "./sourceControlAppAccessToast";
 import { useComposerHandleContext } from "../composerHandleContext";
-import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { projectHasReadyProvider } from "@t3tools/client-runtime/state/new-thread-project";
 import { buildSidebarProjectPickerEntries } from "../sidebarProjectGrouping";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
@@ -725,7 +724,8 @@ function OpenCommandPaletteDialog(props: {
   const [isRemoteProjectLookingUp, setIsRemoteProjectLookingUp] = useState(false);
   const [isRemoteProjectCloning, setIsRemoteProjectCloning] = useState(false);
   const { environmentLabelById, projectEnvironmentLocationById } = useEnvironmentLookups();
-  const projectGroups = useSortedProjectGroups(environmentLabelById);
+  const { projectGroups, pickableGroups, scopedProjectKeys } =
+    useNewThreadProjectGroups(environmentLabelById);
   const contextualProjectRef = resolveThreadActionProjectRef({
     activeDraftThread,
     activeThread: activeThread ?? undefined,
@@ -739,7 +739,7 @@ function OpenCommandPaletteDialog(props: {
     ),
   );
   const projectPickerEntries = buildSidebarProjectPickerEntries({
-    groups: pickableProjectGroups(projectGroups),
+    groups: pickableGroups,
     preferredProjectRef: contextualProjectRef,
     hasReadyProvider: ({ environmentId, id }) => {
       const providers = providersByEnvironment.get(environmentId);
@@ -1092,7 +1092,7 @@ function OpenCommandPaletteDialog(props: {
         await handleNewThread(scopeProjectRef(project.environmentId, project.id));
       },
       noProject:
-        scratchTargetEnvironmentId === null
+        scopedProjectKeys || scratchTargetEnvironmentId === null
           ? null
           : {
               title: gt`No project`,
@@ -1541,7 +1541,14 @@ function OpenCommandPaletteDialog(props: {
       currentProject?.title ??
       null;
 
-    if (activeProjectTitle) {
+    if (
+      activeProjectTitle &&
+      (!scopedProjectKeys ||
+        (contextualProjectRef &&
+          scopedProjectKeys.has(
+            `${contextualProjectRef.environmentId}:${contextualProjectRef.projectId}`,
+          )))
+    ) {
       actionItems.push({
         kind: "action",
         value: "action:new-thread",
@@ -1562,7 +1569,8 @@ function OpenCommandPaletteDialog(props: {
             activeDraftThread,
             activeThread: activeThread ?? undefined,
             defaultProjectRef,
-            handleNewThread: (ref) => handleNewThread(readNewThreadProjectRef(ref)),
+            handleNewThread: (ref) =>
+              handleNewThread(scopedProjectKeys ? ref : readNewThreadProjectRef(ref)),
           });
         },
       });
@@ -1579,7 +1587,7 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  if (scratchTargetEnvironmentId !== null) {
+  if (!scopedProjectKeys && scratchTargetEnvironmentId !== null) {
     actionItems.push({
       kind: "action",
       value: "action:new-thread-without-project",
@@ -2178,7 +2186,10 @@ function OpenCommandPaletteDialog(props: {
                   value: NEW_THREAD_IN_GROUP,
                   label: gt`Projects`,
                   // Every project archived and no "No project" home leaves only adding one.
-                  items: projectThreadItems.length > 0 ? projectThreadItems : [addProjectAction],
+                  items:
+                    scopedProjectKeys || projectThreadItems.length > 0
+                      ? projectThreadItems
+                      : [addProjectAction],
                 },
               ]
             : currentView?.groups[0]?.value.startsWith(PORT_FORWARD_GROUP_PREFIX) && portForwardItem

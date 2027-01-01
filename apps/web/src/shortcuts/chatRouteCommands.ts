@@ -1,5 +1,4 @@
 import { AuthPreviewOperateScope } from "@t3tools/contracts/auth";
-import { resolveWorkspaceFilter } from "@t3tools/client-runtime/state/sidebar-workspaces";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { AnyRouter } from "@tanstack/react-router";
@@ -23,7 +22,7 @@ import {
 } from "../hooks/useHandleNewThread";
 import { createScratchProjectActions } from "../hooks/useScratchProject";
 import { getClientSettings } from "../hooks/useSettings";
-import { startNewThreadFromContext } from "../lib/chatThreadActions";
+import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import {
   pickableProjectGroups,
@@ -33,7 +32,7 @@ import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "..
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   buildSidebarProjectSnapshots,
-  resolveSidebarProjectScopeKeys,
+  resolveWorkspaceProjectScope,
 } from "../sidebarProjectGrouping";
 import { readProjects, readThreadShell } from "../state/entities";
 import { defaultProjectFallbackReadyAtom } from "../state/projects";
@@ -131,10 +130,34 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
     event.stopPropagation();
   };
 
+  const readScope = (
+    projectGroups = readProjectGroups(
+      new Set(useUiStateStore.getState().sidebarExcludedEnvironmentIds),
+    ),
+  ) => {
+    const { sidebarWorkspace, sidebarProjectScopeKeys } = useUiStateStore.getState();
+    return resolveWorkspaceProjectScope({
+      chosenWorkspace: sidebarWorkspace,
+      workspacesState: readSidebarWorkspaces(),
+      projectsLoaded: true,
+      projectGroups,
+      persistedProjectScopeKeys: sidebarProjectScopeKeys,
+      projectGroupingSettings: selectProjectGroupingSettings(getClientSettings()),
+    });
+  };
   const startNewLocal: CommandHandler = (event) => {
     claim(event);
     // With no current or open project, such as when every project is archived, pick one.
-    void startNewThreadFromContext(readThreadContext()).then((started) => {
+    const context = readThreadContext();
+    const { scopedProjectKeys } = readScope();
+    if (scopedProjectKeys) {
+      const ref = resolveThreadActionProjectRef(context);
+      if (ref && scopedProjectKeys.has(`${ref.environmentId}:${ref.projectId}`))
+        void handleNewThread(ref);
+      else openCommandPalette({ open: "new-thread-in" });
+      return;
+    }
+    void startNewThreadFromContext(context).then((started) => {
       if (!started) openCommandPalette({ open: "new-thread-in" });
     });
   };
@@ -152,6 +175,11 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
     {
       "chat.newLocal": startNewLocal,
       "chat.newWithoutProject": (event) => {
+        if (readScope().scopedProjectKeys) {
+          claim(event);
+          openCommandPalette({ open: "new-thread-in" });
+          return;
+        }
         const { activeThread, activeDraftThread } = readThreadContext();
         const environmentId = scratch.scratchEnvironmentId(
           activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null,
@@ -161,48 +189,27 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         void scratch.startScratchThread(environmentId);
       },
       "chat.new": (event) => {
-        const { sidebarExcludedEnvironmentIds, sidebarProjectScopeKeys, sidebarWorkspace } =
-          useUiStateStore.getState();
+        const { sidebarExcludedEnvironmentIds } = useUiStateStore.getState();
         const excludedEnvironmentIds = new Set(sidebarExcludedEnvironmentIds);
         const groups = readProjectGroups(excludedEnvironmentIds);
-        const settings = getClientSettings();
         const { activeThread, activeDraftThread } = readThreadContext();
         const visibleGroups = pickableProjectGroups(groups);
-        const workspaceFilter =
-          sidebarWorkspace === null
-            ? null
-            : resolveWorkspaceFilter({
-                chosen: sidebarWorkspace,
-                state: readSidebarWorkspaces(),
-                projectsLoaded: true,
-                groups: visibleGroups,
-              });
-        const workspaceGroups =
-          workspaceFilter === null || workspaceFilter.projectKeys === null
-            ? visibleGroups
-            : workspaceFilter.projectGroups;
-        const scopeKeys = resolveSidebarProjectScopeKeys({
-          groups: workspaceGroups,
-          keys: sidebarProjectScopeKeys,
-          settings: selectProjectGroupingSettings(settings),
-          canClearMissingScope: true,
-        });
+        const { scopedProjectGroups, scopedProjectKeys } = readScope(groups);
         const hasEnvironmentFilter = excludedEnvironmentIds.size > 0;
         const scopedProjectRef = resolveScopedNewThreadProjectRef({
           shiftKey: false,
-          scopedProjectGroups:
-            hasEnvironmentFilter && visibleGroups.length === 1
+          scopedProjectGroups: scopedProjectKeys
+            ? scopedProjectGroups
+            : hasEnvironmentFilter && visibleGroups.length === 1
               ? visibleGroups
-              : settings.boringSidebarEnabled
-                ? []
-                : scopeKeys.length > 0
-                  ? workspaceGroups.filter((group) => scopeKeys.includes(group.projectKey))
-                  : (workspaceFilter?.projectGroups ?? []),
+              : [],
           viewed: activeThread ?? activeDraftThread,
         });
         if (scopedProjectRef) {
           claim(event);
-          void handleNewThread(readNewThreadProjectRef(scopedProjectRef));
+          void handleNewThread(
+            scopedProjectKeys ? scopedProjectRef : readNewThreadProjectRef(scopedProjectRef),
+          );
           return;
         }
         if (

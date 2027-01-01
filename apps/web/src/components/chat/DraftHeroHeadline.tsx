@@ -28,7 +28,6 @@ import { isTriagePrompt } from "@t3tools/shared/triagePrompt";
 import {
   groupIconFallbacks,
   isPickableProjectMember,
-  pickableProjectGroups,
   resolveProjectDisplayTitle,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
@@ -43,7 +42,7 @@ import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
 import { ProjectEnvironmentBadge } from "../ProjectEnvironmentBadge";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { isProjectPinShortcut, ProjectPinButton } from "../ProjectPinButton";
-import { useSortedProjectGroups } from "../CommandPaletteLookups";
+import { useNewThreadProjectGroups } from "../CommandPaletteLookups";
 import { useVirtualizedCombobox, VirtualizedComboboxList } from "../VirtualizedComboboxList";
 import {
   Combobox,
@@ -104,8 +103,8 @@ export function DraftHeroHeadline({
   const environmentLabelById = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
   );
-  const projectGroups = useSortedProjectGroups(environmentLabelById);
-  const pickableGroups = pickableProjectGroups(projectGroups);
+  const { projectGroups, pickableGroups, scopedProjectKeys } =
+    useNewThreadProjectGroups(environmentLabelById);
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
   const environmentMachineById = new Map(
     environments.map(
@@ -142,7 +141,9 @@ export function DraftHeroHeadline({
     ? resolveProjectDisplayTitle(activeProject, projects, projectGroupingSettings)
     : activeProjectTitle;
   const scratchTargetEnvironmentId = scratchEnvironmentId(activeProjectRef?.environmentId ?? null);
-  const scratchWorkspaceRoot = scratchWorkspaceRootFor(scratchTargetEnvironmentId);
+  const scratchWorkspaceRoot = scopedProjectKeys
+    ? null
+    : scratchWorkspaceRootFor(scratchTargetEnvironmentId);
   const isScratchDraft =
     activeProject !== null &&
     isScratchProject(activeProject, scratchWorkspaceRootFor(activeProject.environmentId));
@@ -197,7 +198,9 @@ export function DraftHeroHeadline({
       environmentMachineById={environmentMachineById}
       keybindings={keybindings}
       scratchWorkspaceRootFor={scratchWorkspaceRootFor}
-      onSelectProject={selectProject}
+      onSelectProject={(project) =>
+        selectProject(scopedProjectKeys ? project : readNewThreadProject(project))
+      }
       onOpenAddProject={openAddProject}
     />
   ) : (
@@ -382,7 +385,7 @@ function DraftHeroProjectPicker({
     if (!entry || key === activeProjectKey) {
       return;
     }
-    onSelectProject(readNewThreadProject(entry.targetProject));
+    onSelectProject(entry.targetProject);
   };
 
   const listExtraData = {

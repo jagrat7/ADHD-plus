@@ -1,3 +1,4 @@
+import { useSidebarWorkspaces } from "../state/workspaces";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
@@ -17,7 +18,10 @@ import { usePrimaryEnvironmentId } from "../state/environments";
 import { environmentPresentations } from "../state/presentation";
 import { projectIconFallbacksByKeyAtom } from "../state/projects";
 import { sortLogicalProjectsByRanks, useProjectSortRanks } from "../hooks/useSidebarProjectGroups";
-import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
+import {
+  buildSidebarProjectSnapshots,
+  resolveWorkspaceProjectScope,
+} from "../sidebarProjectGrouping";
 import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
 import { orderItemsByPreferredIds } from "./Sidebar.logic";
 
@@ -115,7 +119,10 @@ export const selectCommandPaletteClientSettings = (settings: ClientSettings) => 
   sidebarThreadSortOrder: settings.sidebarThreadSortOrder,
 });
 
-export function useSortedProjectGroups(environmentLabelById: ReadonlyMap<EnvironmentId, string>) {
+export function useSortedProjectGroups(
+  environmentLabelById: ReadonlyMap<EnvironmentId, string>,
+  excludedEnvironmentIds?: ReadonlySet<EnvironmentId>,
+) {
   const resolve = useMessages();
   const projects = useProjects();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
@@ -138,6 +145,7 @@ export function useSortedProjectGroups(environmentLabelById: ReadonlyMap<Environ
   const unsortedProjectGroups = buildSidebarProjectSnapshots(
     {
       projects: clientSettings.sidebarProjectSortOrder === "manual" ? orderedProjects : projects,
+      ...(excludedEnvironmentIds ? { excludedEnvironmentIds } : {}),
       settings: projectGroupingSettings,
       primaryEnvironmentId,
       resolveEnvironmentLabel: (environmentId) => environmentLabelById.get(environmentId) ?? null,
@@ -145,4 +153,26 @@ export function useSortedProjectGroups(environmentLabelById: ReadonlyMap<Environ
     resolve,
   );
   return sortLogicalProjectsByRanks(unsortedProjectGroups, ranks);
+}
+
+export function useNewThreadProjectGroups(
+  environmentLabelById: ReadonlyMap<EnvironmentId, string>,
+) {
+  const excludedIds = useUiStateStore((store) => store.sidebarExcludedEnvironmentIds);
+  const projectGroups = useSortedProjectGroups(environmentLabelById, new Set(excludedIds));
+  const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
+  const { scopeGroups, scopedProjectGroups, scopedProjectKeys } = resolveWorkspaceProjectScope({
+    chosenWorkspace: useUiStateStore((store) => store.sidebarWorkspace),
+    workspacesState: useSidebarWorkspaces(),
+    projectsLoaded: true,
+    projectGroups,
+    persistedProjectScopeKeys: useUiStateStore((store) => store.sidebarProjectScopeKeys),
+    projectGroupingSettings: clientSettings,
+  });
+
+  return {
+    projectGroups,
+    pickableGroups: scopedProjectKeys ? scopedProjectGroups : scopeGroups,
+    scopedProjectKeys,
+  };
 }

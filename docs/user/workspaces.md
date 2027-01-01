@@ -16,7 +16,7 @@ To leave a thread out of one workspace, right-click it there and choose **Remove
 
 To keep a thread one click away in every workspace, drag it to the bottom of the strip, or right-click it and choose **Pin to rail**. It shows as a tile with the first letters of its title and its project's icon. Its badge works like a workspace's. Drag tiles to reorder them. To unpin one, drag it off the strip or right-click it. **Pin** keeps a thread at the top of the current workspace and **Everything**. If a project belongs to several workspaces, this device remembers which one you pinned the thread in.
 
-To look at one project, use the project filter beside **Search**. It lists the current workspace's projects and narrows within it. Switching workspace clears it.
+To look at one project, use the project filter beside **Search**. It lists the current workspace's projects and narrows within it. New thread offers only projects in the workspace and respects this filter. Switching workspace clears the filter.
 
 ## CEO threads
 

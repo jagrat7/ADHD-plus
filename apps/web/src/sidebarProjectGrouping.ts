@@ -1,3 +1,8 @@
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import {
+  resolveWorkspaceFilter,
+  type SidebarWorkspacesState,
+} from "@t3tools/client-runtime/state/sidebar-workspaces";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { SidebarProjectGroupingMode } from "@t3tools/contracts/settings";
@@ -333,4 +338,93 @@ export function buildSidebarProjectPickerEntries(input: {
   const preferred = entries.find((entry) => entry.isPreferred);
   if (!preferred) return entries;
   return [preferred, ...entries.filter((entry) => entry !== preferred)];
+}
+
+export function resolveWorkspaceProjectScope({
+  chosenWorkspace,
+  workspacesState,
+  projectsLoaded,
+  projectGroups,
+  persistedProjectScopeKeys,
+  projectGroupingSettings,
+}: {
+  chosenWorkspace: Parameters<typeof resolveWorkspaceFilter>[0]["chosen"] | null;
+  workspacesState: SidebarWorkspacesState;
+  projectsLoaded: boolean;
+  projectGroups: readonly SidebarProjectSnapshot[];
+  persistedProjectScopeKeys: readonly string[];
+  projectGroupingSettings: ProjectGroupingSettings;
+}) {
+  const workspaceFilter =
+    chosenWorkspace === null
+      ? null
+      : resolveWorkspaceFilter({
+          chosen: chosenWorkspace,
+          state: workspacesState,
+          projectsLoaded,
+          groups: projectGroups,
+        });
+  // The project filter offers and narrows the workspace's projects. A pick from elsewhere is ignored.
+  const workspaceGroups =
+    workspaceFilter === null || workspaceFilter.projectKeys === null
+      ? projectGroups
+      : workspaceFilter.projectGroups;
+  const workspaceProjectKeySet = workspaceFilter?.projectKeys ?? null;
+  const scopeGroups = pickableProjectGroups(workspaceGroups);
+  const projectScope = resolveSidebarProjectScope({
+    groups: workspaceGroups,
+    keys: persistedProjectScopeKeys,
+    settings: projectGroupingSettings,
+    canClearMissingScope: projectsLoaded,
+  });
+  const { projectScopeKeys } = projectScope;
+  const isProjectFiltered = projectScope.scopedProjectKeys !== null;
+  const selectedGroups =
+    isProjectFiltered || workspaceProjectKeySet === null ? projectScope.projectGroups : scopeGroups;
+  // A project row can stand for several projects, of which the workspace may hold only some.
+  const scopedProjectKeys =
+    projectScope.scopedProjectKeys === null
+      ? workspaceProjectKeySet
+      : workspaceProjectKeySet === null
+        ? projectScope.scopedProjectKeys
+        : new Set(
+            [...projectScope.scopedProjectKeys].filter((key) => workspaceProjectKeySet.has(key)),
+          );
+
+  const scopedProjectGroups = scopedProjectKeys
+    ? selectedGroups.flatMap((group) => {
+        const memberProjects = group.memberProjects.filter(
+          (project) =>
+            scopedProjectKeys.has(`${project.environmentId}:${project.id}`) &&
+            project.archivedAt == null,
+        );
+        const memberProjectRefs = memberProjects.map((project) =>
+          scopeProjectRef(project.environmentId, project.id),
+        );
+        const first = memberProjects[0];
+        if (!first) return [];
+        const primary =
+          memberProjects.find(
+            (project) => project.environmentId === group.environmentId && project.id === group.id,
+          ) ?? first;
+        return [
+          {
+            ...group,
+            environmentId: primary.environmentId,
+            id: primary.id,
+            memberProjects,
+            memberProjectRefs,
+          },
+        ];
+      })
+    : selectedGroups;
+  return {
+    workspaceFilter,
+    scopeGroups,
+    projectScope,
+    projectScopeKeys,
+    isProjectFiltered,
+    scopedProjectGroups,
+    scopedProjectKeys,
+  };
 }

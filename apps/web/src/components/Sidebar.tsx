@@ -70,7 +70,6 @@ import {
 import { CEO_THREAD_TAG, ceoThreadsFirst, isCeoThread } from "@t3tools/client-runtime/ceo-threads";
 import {
   pinWorkspaceKey,
-  resolveWorkspaceFilter,
   sidebarWorkspaceKey,
   type SidebarWorkspace,
   workspaceByThreadId,
@@ -145,7 +144,7 @@ import {
 import {
   buildSidebarProjectPickerEntries,
   projectGroupsSpanEnvironments,
-  resolveSidebarProjectScope,
+  resolveWorkspaceProjectScope,
   filterSidebarProjectScopeKeysByEnvironment,
   resolveSidebarProjectScopeKey,
   getSidebarProjectSettingsKey,
@@ -1429,41 +1428,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // loaded. The stored keys are left alone, so the scope returns with its project.
   // An archived project's scope reads as all projects, matching the menu.
   const projectsLoaded = allProjectSnapshotsReady && allProjectConfigsReady;
-  const workspaceFilter =
-    chosenWorkspace === null
-      ? null
-      : resolveWorkspaceFilter({
-          chosen: chosenWorkspace,
-          state: workspacesState,
-          projectsLoaded,
-          groups: projectGroups,
-        });
-  // The project filter offers and narrows the workspace's projects. A pick from elsewhere is ignored.
-  const workspaceGroups =
-    workspaceFilter === null || workspaceFilter.projectKeys === null
-      ? projectGroups
-      : workspaceFilter.projectGroups;
-  const workspaceProjectKeySet = workspaceFilter?.projectKeys ?? null;
-  const scopeGroups = pickableProjectGroups(workspaceGroups);
-  const projectScope = resolveSidebarProjectScope({
-    groups: workspaceGroups,
-    keys: persistedProjectScopeKeys,
-    settings: projectGroupingSettings,
-    canClearMissingScope: projectsLoaded,
+  const {
+    workspaceFilter,
+    scopeGroups,
+    projectScope,
+    projectScopeKeys,
+    isProjectFiltered,
+    scopedProjectGroups,
+    scopedProjectKeys,
+  } = resolveWorkspaceProjectScope({
+    chosenWorkspace,
+    workspacesState,
+    projectsLoaded,
+    projectGroups,
+    persistedProjectScopeKeys,
+    projectGroupingSettings,
   });
-  const { projectScopeKeys } = projectScope;
-  const isProjectFiltered = projectScope.scopedProjectKeys !== null;
-  const scopedProjectGroups =
-    isProjectFiltered || workspaceProjectKeySet === null ? projectScope.projectGroups : scopeGroups;
-  // A project row can stand for several projects, of which the workspace may hold only some.
-  const scopedProjectKeys =
-    projectScope.scopedProjectKeys === null
-      ? workspaceProjectKeySet
-      : workspaceProjectKeySet === null
-        ? projectScope.scopedProjectKeys
-        : new Set(
-            [...projectScope.scopedProjectKeys].filter((key) => workspaceProjectKeySet.has(key)),
-          );
   const currentWorkspace = workspaceFilter?.workspace ?? null;
   const placement: SidebarThreadPlacement = {
     byThreadId: placedByThreadId,
@@ -1897,7 +1877,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       }),
     });
     const target = entry?.targetProject ?? group;
-    void handleNewThread(readNewThreadProjectRef(scopeProjectRef(target.environmentId, target.id)));
+    const ref = scopeProjectRef(target.environmentId, target.id);
+    if (scopedProjectKeys && !scopedProjectKeys.has(`${ref.environmentId}:${ref.projectId}`))
+      return;
+    void handleNewThread(scopedProjectKeys ? ref : readNewThreadProjectRef(ref));
   });
   const handleProjectFolderContextMenu = useStableCallback(
     (
@@ -2417,10 +2400,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
       });
       if (nextRef) navigateToThread(nextRef);
-      else if (shell) {
-        void handleNewThread(
-          readNewThreadProjectRef(scopeProjectRef(shell.environmentId, shell.projectId)),
-        );
+      else if (
+        shell &&
+        (!scopedProjectKeys || scopedProjectKeys.has(`${shell.environmentId}:${shell.projectId}`))
+      ) {
+        const ref = scopeProjectRef(shell.environmentId, shell.projectId);
+        void handleNewThread(scopedProjectKeys ? ref : readNewThreadProjectRef(ref));
       } else void router.navigate({ to: "/" });
     };
   };
@@ -4431,8 +4416,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const handleNewThreadClick = (event?: ReactMouseEvent) => {
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
       shiftKey: event?.shiftKey ?? false,
-      scopedProjectGroups:
-        hasEnvironmentFilter && scopeGroups.length === 1
+      scopedProjectGroups: scopedProjectKeys
+        ? scopedProjectGroups
+        : hasEnvironmentFilter && scopeGroups.length === 1
           ? scopeGroups
           : boringSidebarEnabled
             ? []
@@ -4441,10 +4427,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
     if (scopedProjectRef) {
       if (isMobile) setOpenMobile(false);
-      void handleNewThread(readNewThreadProjectRef(scopedProjectRef));
+      void handleNewThread(
+        scopedProjectKeys ? scopedProjectRef : readNewThreadProjectRef(scopedProjectRef),
+      );
       return;
     }
-    if (event?.shiftKey || canReuseCurrentProject) {
+    if (
+      scopedProjectKeys &&
+      (event?.shiftKey || canReuseCurrentProject) &&
+      viewed &&
+      scopedProjectKeys.has(`${viewed.environmentId}:${viewed.projectId}`)
+    ) {
+      if (isMobile) setOpenMobile(false);
+      void handleNewThread(scopeProjectRef(viewed.environmentId, viewed.projectId));
+      return;
+    }
+    if (!scopedProjectKeys && (event?.shiftKey || canReuseCurrentProject)) {
       if (isMobile) setOpenMobile(false);
       // With no current or open project, such as when every project is archived, pick one.
       void startNewThreadFromContext({
@@ -4599,7 +4597,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     />
                   }
                   onNewThread={handleNewThreadClick}
-                  newThreadDisabled={projects.length === 0}
+                  newThreadDisabled={
+                    scopedProjectKeys ? scopedProjectGroups.length === 0 : projects.length === 0
+                  }
                   newThreadShortcutLabel={newThreadShortcutLabel}
                   newThreadInProjectShortcutLabel={newThreadInProjectShortcutLabel}
                   showNewThreadInProjectHint={!canReuseCurrentProject}
